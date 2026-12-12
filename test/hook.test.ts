@@ -96,7 +96,7 @@ describe("Claude hooks are fail-safe", () => {
     }
   });
 
-  test("a clean working tree resets the block counter and never blocks", async () => {
+  test("a failure committed before stopping still blocks", async () => {
     const root = mkRepo({ "package.json": "{}\n" });
     write(root, "src/a.test.ts", FAILING);
     const out = spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -109,8 +109,8 @@ describe("Claude hooks are fail-safe", () => {
       git(root, "commit", "-q", "-m", "wip");
       out.mockClear();
       expect(await hookCommand(root, "stop")).toBe(0);
-      expect(out.mock.calls).toHaveLength(0);
-      expect(existsSync(counter)).toBe(false);
+      expect(String(out.mock.calls[0]?.[0])).toContain('"decision":"block"');
+      expect(readFileSync(counter, "utf8")).toBe("2");
     } finally {
       out.mockRestore();
       err.mockRestore();

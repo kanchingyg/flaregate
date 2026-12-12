@@ -1027,8 +1027,6 @@ var BLOCKS_PATH = ".cache/flaregate/stop-blocks";
 async function runHook(root, which) {
   if (which === "stop") {
     const blocks = join7(root, BLOCKS_PATH);
-    if (isClean(root))
-      return resetBlocks(blocks);
     const peek = buildPlan({ root, config: loadConfig(root), write: false });
     if (peek.affected.length === 0 && peek.deleted.length === 0)
       return resetBlocks(blocks);
@@ -1090,7 +1088,9 @@ import {
 import { dirname as dirname5, join as join8 } from "node:path";
 import { fileURLToPath } from "node:url";
 var REPO_SPEC = "github:kanchingyg/flaregate";
-var runner = (ref = "main") => `npx -y ${REPO_SPEC}#${ref}`;
+var TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
+var runner = (ref = "main") => `npx -y ${TARBALL}${ref}`;
+var isRunner = (s) => s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
 function templatesDir() {
   let dir = dirname5(fileURLToPath(import.meta.url));
   for (let i = 0;i < 5; i++) {
@@ -1263,7 +1263,7 @@ function runInit(root, opts) {
     const added = [];
     const kept = [];
     for (const [k, v] of Object.entries(scriptsFor(opts.ref))) {
-      const ours = k in scripts && typeof scripts[k] === "string" && (k === "flaregate" ? scripts[k].startsWith(`npx -y ${REPO_SPEC}`) : /^flaregate /.test(scripts[k]));
+      const ours = k in scripts && typeof scripts[k] === "string" && (k === "flaregate" ? isRunner(scripts[k]) : /^flaregate /.test(scripts[k]));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;
         added.push(k);

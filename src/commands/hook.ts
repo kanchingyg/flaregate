@@ -1,7 +1,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../config.ts";
-import { isClean } from "../git.ts";
 import { buildPlan } from "../plan.ts";
 import { formatFailures } from "../report.ts";
 import { runCheck } from "./check.ts";
@@ -33,8 +32,6 @@ async function runHook(root: string, which: string | undefined): Promise<number>
   if (which === "stop") {
     // No `stop_hook_active` early exit: the fix must be re-verified; our own cap bounds the loop.
     const blocks = join(root, BLOCKS_PATH);
-    // Nothing uncommitted means nothing this turn can fix by editing: reset and let it stop.
-    if (isClean(root)) return resetBlocks(blocks);
     // Chat-only turns change nothing: skip the full tsc instead of paying for it every stop.
     const peek = buildPlan({ root, config: loadConfig(root), write: false });
     if (peek.affected.length === 0 && peek.deleted.length === 0) return resetBlocks(blocks);
