@@ -20,8 +20,14 @@ export interface InitOpts {
 }
 
 export const REPO_SPEC = "github:kanchingyg/flaregate";
-/** flaregate is never a dependency: it runs through a pinned `npx`, so deploy builds never fetch it. */
-export const runner = (ref = "main"): string => `npx -y ${REPO_SPEC}#${ref}`;
+const TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
+/**
+ * flaregate is never a dependency: it runs through a pinned `npx`, so deploy builds never fetch it.
+ * A tarball URL, because npx can't install `github:…#<sha>` ("GitFetcher requires an Arborist constructor").
+ */
+export const runner = (ref = "main"): string => `npx -y ${TARBALL}${ref}`;
+const isRunner = (s: string): boolean =>
+  s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
 
 export interface InitItem {
   status: "done" | "skipped" | "note";
@@ -243,7 +249,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         k in scripts &&
         typeof scripts[k] === "string" &&
         (k === "flaregate"
-          ? (scripts[k] as string).startsWith(`npx -y ${REPO_SPEC}`)
+          ? isRunner(scripts[k] as string)
           : /^flaregate /.test(scripts[k] as string));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;

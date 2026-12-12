@@ -50,7 +50,9 @@ describe("init", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
     expect(pkg.scripts.ship).toBe("npm run -s flaregate -- ship");
-    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#main");
+    expect(pkg.scripts.flaregate).toBe(
+      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/main",
+    );
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
     expect(existsSync(join(root, "package.json.bak"))).toBe(true);
@@ -169,7 +171,9 @@ describe("package manager detection", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.devDependencies).toEqual({ x: "1" });
     expect(pkg.trustedDependencies).toBeUndefined();
-    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#abc123");
+    expect(pkg.scripts.flaregate).toBe(
+      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/abc123",
+    );
     expect(pkg.scripts.check).toBe("npm run -s flaregate -- check");
     expect(pkg.scripts.lint).toBe("eslint .");
     const cmds = JSON.parse(
@@ -178,7 +182,7 @@ describe("package manager detection", () => {
     expect(cmds).toEqual(["node ux.mjs", "npm run -s flaregate -- hook stop"]);
     runInit(root, { install: false, ref: "def456" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "npx -y github:kanchingyg/flaregate#def456",
+      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/def456",
     );
   });
 
