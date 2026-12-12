@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { parseJsonc } from "./util.ts";
 
 /**
- * flaregate assumes one Worker per repo: the Worker is the repo root (one wrangler config, one
- * tsconfig.json, one package.json). Monorepos with several Workers are not supported; run
- * flaregate inside each package instead.
+ * flaregate assumes one Worker per repo: the Worker is the git root (one wrangler config, one
+ * tsconfig.json, one package.json). The CLI always resolves the git root, even when run from a
+ * subfolder, so repos with several Workers are not supported.
  */
 export interface FlaregateConfig {
   /** Globs of source files that make up the import graph. */
@@ -28,7 +28,7 @@ export const DEFAULT_CONFIG: FlaregateConfig = {
   sources: ["**/*.{ts,tsx,mts,cts,js,mjs,jsx}"],
   tests: ["**/*.{test,spec}.{ts,tsx,mts,js,mjs}"],
   workerTests: ["**/*.worker.{test,spec}.{ts,tsx,mts,js,mjs}"],
-  // `**/` also matches the repo root, so nested Worker packages are covered too.
+  // `**/` also matches the repo root; a nested copy of any of these still forces a full sweep.
   fullSweep: [
     "**/wrangler.{json,jsonc,toml}",
     "**/worker-configuration.d.ts",

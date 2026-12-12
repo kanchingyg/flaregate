@@ -168,7 +168,7 @@ export function runSecurityScan(
     );
   }
 
-  // 3. Plaintext secrets in wrangler vars (root and nested Workers).
+  // 3. Plaintext secrets in wrangler vars (any wrangler config in the repo).
   for (const f of files) {
     const base = f.split("/").pop() ?? "";
     if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync(join(root, f))) continue;

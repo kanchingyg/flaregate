@@ -14,7 +14,7 @@ Flag: `--no-install`.
 
 Installing from git (`npm i github:...`) builds `dist/` through the `prepare` script, which needs `bun` on `PATH`.
 
-**One Worker per repo.** flaregate treats the repo root as the Worker (one wrangler config, `tsconfig.json` and `package.json`). Several Workers in one repo are not supported; run flaregate inside each package.
+**One Worker per repo.** flaregate treats the repo root as the Worker (one wrangler config, `tsconfig.json` and `package.json`). Every command resolves the git root, even when run from a subfolder, so a repo with several Workers is not supported.
 
 ## The three commands
 
@@ -48,7 +48,7 @@ Deterministic and static (no CVE tables, no network). Warn-only by default: find
 
 - D1 `prepare()` whose SQL is built by `${…}` interpolation or `+` concatenation instead of `?` + `.bind()` (parsed with `oxc-parser`; `UPPER_CASE` constants and `.prepare(…).bind(…)` chains, e.g. `IN (${placeholders})`, are allowed).
 - `.dev.vars*` files tracked by git (`.example` / `.sample` / `.template` are fine).
-- Secret-looking keys (`*_TOKEN`, `*_SECRET`, `API_KEY`, `PASSWORD`, …) with real values in wrangler `vars` (root, `env.*`, and nested Workers; jsonc and toml).
+- Secret-looking keys (`*_TOKEN`, `*_SECRET`, `API_KEY`, `PASSWORD`, …) with real values in wrangler `vars` (root, `env.*`, and any other wrangler config in the repo; jsonc and toml).
 - No committed lockfile.
 
 Set `"security": true` (or `"error"`) to make findings block `ship`, or `false` to turn the scan off.
@@ -98,7 +98,7 @@ Optional `flaregate.config.json` (or a `"flaregate"` key in `package.json`). Key
 
 - `WORKERS_CI=1` (set by Workers Builds): `ship` skips the dry-run and the devlog entry. `scripts/ci-gate.mjs` is a no-op elsewhere.
 - `FLAREGATE_REPO`: default repo for `verify`.
-- `FLAREGATE_DISABLE=1`: every Claude hook exits 0 immediately (kill switch). The stop hook fails open: an internal flaregate error, or a missing `tsc`/`biome`/`vitest`, prints one line and exits 0, so it can never brick a session. Only a real check failure returns 2 ("keep working"); it re-runs on every stop, including after Claude Code's `stop_hook_active` retry (Claude Code caps the loop itself).
+- `FLAREGATE_DISABLE=1`: every Claude hook exits 0 immediately (kill switch). The stop hook fails open: an internal flaregate error, or a missing `tsc`/`biome`/`vitest`, prints one line and exits 0, so it can never brick a session. Only a real check failure blocks, by printing `{"decision":"block","reason":…}` and exiting 0 (more reliable than exit 2). It re-runs on every stop, including after `stop_hook_active`, and blocks at most 3 times in a row (counted in `.cache/flaregate/stop-blocks`, reset on a pass or a clean working tree); the 4th stop is let through so an edit-stop loop can't run forever.
 
 ## Adopting on an existing repo
 

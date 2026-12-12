@@ -206,15 +206,18 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
 
   test("plan classifies bun vs worker tests and follows the D1 migration edge", () => {
     write(root, "migrations/0002_tags.sql", "ALTER TABLE notes ADD COLUMN tag TEXT;\n");
-    const r = fg("plan");
-    expect(r.status).toBe(0);
-    const p = JSON.parse(r.stdout);
-    expect(p.allTests.bun).toEqual(["src/math.test.ts"]);
-    expect(p.allTests.worker).toEqual(["test/notes.worker.test.ts"]);
-    expect(p.tests.worker).toEqual(["test/notes.worker.test.ts"]);
-    expect(p.tests.bun).toEqual([]);
-    expect(p.runtimeEdges.join()).toContain("migrations");
-    rmSync(join(root, "migrations/0002_tags.sql"));
+    try {
+      const r = fg("plan");
+      expect(r.status).toBe(0);
+      const p = JSON.parse(r.stdout);
+      expect(p.allTests.bun).toEqual(["src/math.test.ts"]);
+      expect(p.allTests.worker).toEqual(["test/notes.worker.test.ts"]);
+      expect(p.tests.worker).toEqual(["test/notes.worker.test.ts"]);
+      expect(p.tests.bun).toEqual([]);
+      expect(p.runtimeEdges.join()).toContain("migrations");
+    } finally {
+      rmSync(join(root, "migrations/0002_tags.sql"), { force: true });
+    }
   });
 
   test("check passes with one compact line, then fails with a distilled tsc error", () => {
@@ -268,10 +271,22 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     write(root, "src/math.ts", 'export const add = (a: number, b: number): number => "x";\n');
     try {
       const stop = runHook(stopCmd, { stop_hook_active: false });
-      expect(stop.status).toBe(2); // tells Claude to keep working
-      expect(stop.stderr).toContain("TS2322");
+      expect(stop.status).toBe(0);
+      const res = JSON.parse(stop.stdout);
+      expect(res.decision).toBe("block"); // tells Claude to keep working
+      expect(res.reason).toContain("TS2322");
       // The agent's retry is re-verified even when Claude Code says the hook already fired.
-      expect(runHook(stopCmd, { stop_hook_active: true }).status).toBe(2);
+      const again = runHook(stopCmd, { stop_hook_active: true });
+      expect(again.status).toBe(0);
+      expect(JSON.parse(again.stdout).decision).toBe("block");
+      expect(JSON.parse(runHook(stopCmd, { stop_hook_active: true }).stdout).reason).toContain(
+        "block 3/3",
+      );
+      // Retry cap: the 4th consecutive failing stop is let through with a warning.
+      const capped = runHook(stopCmd, { stop_hook_active: true });
+      expect(capped.status).toBe(0);
+      expect(capped.stdout.trim()).toBe("");
+      expect(capped.stderr).toContain("letting Claude stop");
     } finally {
       write(root, "src/math.ts", "export const add = (a: number, b: number): number => a + b;\n");
     }

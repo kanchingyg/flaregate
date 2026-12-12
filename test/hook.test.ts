@@ -1,8 +1,11 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { hookCommand } from "../src/commands/hook.ts";
+import { hookCommand, STOP_BLOCK_CAP } from "../src/commands/hook.ts";
 import { writeLastGreen } from "../src/git.ts";
-import { cleanup, git, mkRepo } from "./helpers.ts";
+import { cleanup, git, mkRepo, write } from "./helpers.ts";
+
+const FAILING = 'import { expect, test } from "bun:test";\ntest("x", () => expect(1).toBe(2));\n';
 
 afterAll(cleanup);
 afterEach(() => {
@@ -37,8 +40,8 @@ describe("Claude hooks are fail-safe", () => {
     const root = mkRepo({
       "package.json": "{}\n",
       "tsconfig.json": "{}\n",
-      "src/a.ts": "export const a = 1;\n",
     });
+    write(root, "src/a.ts", "export const a = 1;\n");
     const err = spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       expect(await hookCommand(root, "stop")).toBe(0);
@@ -48,16 +51,68 @@ describe("Claude hooks are fail-safe", () => {
     }
   });
 
-  test("a real failure blocks, every time it stops (the fix is always re-verified)", async () => {
-    const root = mkRepo({
-      "package.json": "{}\n",
-      "src/a.test.ts":
-        'import { expect, test } from "bun:test";\ntest("x", () => expect(1).toBe(2));\n',
-    });
+  test("a real failure blocks via JSON (exit 0), re-verified each stop, capped", async () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    write(root, "src/a.test.ts", FAILING);
+    const out = spyOn(process.stdout, "write").mockImplementation(() => true);
     const err = spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      expect(await hookCommand(root, "stop")).toBe(2);
+      for (let i = 1; i <= STOP_BLOCK_CAP; i++) {
+        out.mockClear();
+        expect(await hookCommand(root, "stop")).toBe(0);
+        const res = JSON.parse(String(out.mock.calls[0]?.[0]));
+        expect(res.decision).toBe("block");
+        expect(res.reason).toContain(`block ${i}/${STOP_BLOCK_CAP}`);
+      }
+      // Over the cap: let Claude stop, and start counting afresh next time.
+      out.mockClear();
+      expect(await hookCommand(root, "stop")).toBe(0);
+      expect(out.mock.calls).toHaveLength(0);
+      expect(String(err.mock.calls.at(-1)?.[0])).toContain("letting Claude stop");
+      expect(existsSync(join(root, ".cache/flaregate/stop-blocks"))).toBe(false);
     } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
+  test("a passing check resets the block counter", async () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    write(root, "src/a.test.ts", FAILING);
+    const out = spyOn(process.stdout, "write").mockImplementation(() => true);
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    const counter = join(root, ".cache/flaregate/stop-blocks");
+    try {
+      expect(await hookCommand(root, "stop")).toBe(0);
+      expect(readFileSync(counter, "utf8")).toBe("1");
+      write(root, "src/a.test.ts", FAILING.replace("toBe(2)", "toBe(1)"));
+      out.mockClear();
+      expect(await hookCommand(root, "stop")).toBe(0);
+      expect(out.mock.calls).toHaveLength(0);
+      expect(existsSync(counter)).toBe(false);
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
+  test("a clean working tree resets the block counter and never blocks", async () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    write(root, "src/a.test.ts", FAILING);
+    const out = spyOn(process.stdout, "write").mockImplementation(() => true);
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    const counter = join(root, ".cache/flaregate/stop-blocks");
+    try {
+      expect(await hookCommand(root, "stop")).toBe(0);
+      expect(readFileSync(counter, "utf8")).toBe("1");
+      git(root, "add", "-A");
+      git(root, "commit", "-q", "-m", "wip");
+      out.mockClear();
+      expect(await hookCommand(root, "stop")).toBe(0);
+      expect(out.mock.calls).toHaveLength(0);
+      expect(existsSync(counter)).toBe(false);
+    } finally {
+      out.mockRestore();
       err.mockRestore();
     }
   });
