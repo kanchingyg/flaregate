@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
-import { type Baseline, changedFiles, resolveBaseline, showAt } from "./git.ts";
+import { type Baseline, changedFiles, resolveBaseline } from "./git.ts";
 import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
 
@@ -79,29 +79,34 @@ function findDeletedImporters(
   deleted: string[],
 ): Set<string> {
   const out = new Set<string>();
+  const cands = new Set<string>();
+  const stems = new Set<string>();
   for (const d of deleted) {
     const noExt = stripExt(d);
-    const cands = new Set([noExt]);
+    cands.add(noExt);
     if (posix.basename(noExt) === "index") cands.add(posix.dirname(noExt));
-    for (const [f, info] of graph.modules) {
-      for (const spec of info.unresolved) {
-        if (!spec.startsWith(".")) continue;
-        const t = posix.normalize(posix.join(posix.dirname(f), spec));
-        if (cands.has(t) || cands.has(stripExt(t))) out.add(f);
-      }
-    }
-    // Importers in the base revision.
     let stem = posix.basename(noExt);
     if (stem === "index") stem = posix.basename(posix.dirname(noExt));
-    if (!stem || stem === ".") continue;
-    const grep = trySh("git", ["grep", "-l", "-F", stem, base, "--", "."], root);
-    if (!grep) continue;
-    for (const line of grep.split("\n").filter(Boolean)) {
-      const path = line.slice(base.length + 1);
-      if (path === d || !graph.files.has(path)) continue;
-      const baseText = showAt(root, base, path);
-      if (baseText?.includes(stem)) out.add(path);
+    if (stem && stem !== ".") stems.add(stem);
+  }
+  for (const [f, info] of graph.modules) {
+    for (const spec of info.unresolved) {
+      if (!spec.startsWith(".")) continue;
+      const t = posix.normalize(posix.join(posix.dirname(f), spec));
+      if (cands.has(t) || cands.has(stripExt(t))) out.add(f);
     }
+  }
+  if (stems.size === 0) return out;
+  // Importers in the base revision: one grep for every stem.
+  const args = ["grep", "-l", "-F"];
+  for (const s of stems) args.push("-e", s);
+  const grep = trySh("git", [...args, base, "--", "."], root);
+  if (!grep) return out;
+  const del = new Set(deleted);
+  for (const line of grep.split("\n")) {
+    if (!line) continue;
+    const path = line.slice(base.length + 1);
+    if (!del.has(path) && graph.files.has(path)) out.add(path);
   }
   return out;
 }
@@ -141,7 +146,7 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   for (const p of affected) {
     if (!p.endsWith(".d.ts") || !existsSync(join(root, p))) continue;
     const info = graph.modules.get(p) ?? parseModule(ctx, p, readFileSync(join(root, p), "utf8"));
-    if (!info.isModule && info.imports.length === 0 && info.exports.length === 0) {
+    if (!info.isModule && info.imports.length === 0) {
       fullSweep.push(`ambient declaration ${p}`);
     }
   }
@@ -276,10 +281,4 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     writeFileSync(out, `${JSON.stringify(plan, null, 2)}\n`);
   }
   return plan;
-}
-
-export function readPlan(root: string): Plan | null {
-  const f = join(root, PLAN_PATH);
-  if (!existsSync(f)) return null;
-  return JSON.parse(readFileSync(f, "utf8")) as Plan;
 }

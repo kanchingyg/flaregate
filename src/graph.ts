@@ -8,18 +8,10 @@ import { globToRegExp, matchesAny, toPosix } from "./util.ts";
 
 export interface ImportRef {
   target: string;
-  /** Imported names; '*' for namespace / side-effect / dynamic / require. */
-  names: string[];
-}
-
-export interface ExportRef {
-  /** Exported name ('default' for default exports, '*' for `export * from`). */
-  name: string;
 }
 
 export interface ModuleInfo {
   imports: ImportRef[];
-  exports: ExportRef[];
   usesCloudflareRuntime: boolean;
   usesWorkerEntry: boolean;
   /** Relative/alias specifiers that did not resolve (e.g. because the target was deleted). */
@@ -48,7 +40,6 @@ export interface ParseCtx {
 
 const EMPTY_INFO = (): ModuleInfo => ({
   imports: [],
-  exports: [],
   usesCloudflareRuntime: false,
   usesWorkerEntry: false,
   unresolved: [],
@@ -103,7 +94,7 @@ function toRepoRel(ctx: ParseCtx, abs: string): string | null {
 export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleInfo {
   const info = EMPTY_INFO();
   const dir = join(ctx.root, dirname(file));
-  const importMap = new Map<string, Set<string>>();
+  const importMap = new Set<string>();
 
   const resolve = (spec: string): string | null => {
     if (isBareRuntime(spec)) {
@@ -122,10 +113,8 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
     }
     return toRepoRel(ctx, res.path);
   };
-  const addImport = (target: string, names: string[]): void => {
-    const s = importMap.get(target) ?? new Set<string>();
-    importMap.set(target, s);
-    for (const n of names) s.add(n);
+  const addImport = (target: string): void => {
+    importMap.add(target);
   };
 
   let result: ReturnType<typeof parseSync>;
@@ -147,29 +136,13 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
   for (const imp of mod.staticImports) {
     const spec = imp.moduleRequest.value;
     const target = resolve(spec);
-    if (!target) continue;
-    const names: string[] = [];
-    for (const en of imp.entries) {
-      const kind = en.importName.kind as string;
-      if (kind === "Name") names.push(en.importName.name ?? "*");
-      else if (kind === "Default") names.push("default");
-      else names.push("*");
-    }
-    addImport(target, names.length ? names : ["*"]);
+    if (target) addImport(target);
   }
 
   for (const st of mod.staticExports) {
     for (const en of st.entries) {
-      const expKind = en.exportName.kind as string;
-      const impKind = en.importName.kind as string;
-      const name = expKind === "Default" ? "default" : (en.exportName.name ?? "*");
-      if (en.moduleRequest) {
-        const from = resolve(en.moduleRequest.value);
-        info.exports.push({ name: impKind === "AllButDefault" ? "*" : name });
-        if (from) addImport(from, impKind === "Name" ? [en.importName.name ?? name] : ["*"]);
-      } else if (expKind !== "None") {
-        info.exports.push({ name });
-      }
+      const from = en.moduleRequest ? resolve(en.moduleRequest.value) : null;
+      if (from) addImport(from);
     }
   }
 
@@ -178,7 +151,7 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
     const m = /^(['"`])([^'"`$]*)\1$/.exec(raw);
     if (m) {
       const target = m[2] ? resolve(m[2]) : null;
-      if (target) addImport(target, ["*"]);
+      if (target) addImport(target);
       continue;
     }
     dynamicTarget(info, file, raw);
@@ -187,14 +160,14 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
     const spec = m[1];
     if (!spec) continue;
     const target = resolve(spec);
-    if (target) addImport(target, ["*"]);
+    if (target) addImport(target);
   }
 
   if (WORKER_ENTRY_RES.some((re) => re.test(text))) info.usesWorkerEntry = true;
   if (/['"]cloudflare:(?:test|workers)['"]/.test(text)) info.usesCloudflareRuntime = true;
 
-  for (const [target, names] of importMap) {
-    if (target !== file) info.imports.push({ target, names: [...names] });
+  for (const target of importMap) {
+    if (target !== file) info.imports.push({ target });
   }
   return info;
 }

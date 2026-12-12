@@ -126,8 +126,10 @@ export function parseJsonc<T = unknown>(text: string): T {
       for (;;) {
         while (j < text.length && /\s/.test(text[j] as string)) j++;
         if (text.startsWith("//", j)) while (j < text.length && text[j] !== "\n") j++;
-        else if (text.startsWith("/*", j)) j = text.indexOf("*/", j + 2) + 2 || text.length;
-        else break;
+        else if (text.startsWith("/*", j)) {
+          const e = text.indexOf("*/", j + 2);
+          j = e === -1 ? text.length : e + 2;
+        } else break;
       }
       if (text[j] === "}" || text[j] === "]") continue;
       out += c;

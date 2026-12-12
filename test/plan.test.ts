@@ -99,6 +99,17 @@ describe("deleted files", () => {
     expect(p.deleted).toEqual(["src/leaf.ts"]);
     expect(p.tests.bun).toContain("src/mid.test.ts");
   });
+
+  test("several deletions in one commit infect every old importer", () => {
+    const root = mkRepo(base());
+    rmSync(join(root, "src/leaf.ts"));
+    rmSync(join(root, "src/dep.ts"));
+    commitAll(root);
+    const p = plan(root, {}, "HEAD~1");
+    expect(new Set(p.deleted)).toEqual(new Set(["src/dep.ts", "src/leaf.ts"]));
+    expect(p.tests.bun).toContain("src/mid.test.ts");
+    expect(p.tests.bun).toContain("src/sibling.test.ts");
+  });
 });
 
 describe("full sweep and runtime edges", () => {

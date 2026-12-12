@@ -103,7 +103,9 @@ export function findWranglerSecrets(name: string, text: string): string[] {
     );
   };
   const lineOfKey = (key: string): number => {
-    const i = text.search(new RegExp(`["']?${key}["']?\\s*[:=]`));
+    const i = text.search(
+      new RegExp(`["']?${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?\\s*[:=]`),
+    );
     return i === -1 ? 1 : lineOf(text, i);
   };
   if (name.endsWith(".toml")) {

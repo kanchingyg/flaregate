@@ -8,6 +8,10 @@ describe("parseJsonc", () => {
     );
     expect(v).toEqual({ a: "x // not a comment", b: [1, 2] });
   });
+
+  test("an unterminated /* after a comma throws instead of looping", () => {
+    expect(() => parseJsonc('{ "a": 1, /* open')).toThrow();
+  });
 });
 
 describe("globToRegExp", () => {

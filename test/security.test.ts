@@ -55,6 +55,11 @@ describe("wrangler vars secrets", () => {
     expect(f.join()).not.toContain("PUBLIC_URL");
   });
 
+  test("a var name with regex characters does not crash", () => {
+    const f = findWranglerSecrets("wrangler.jsonc", '{ "vars": { "X(_TOKEN": "real" } }');
+    expect(f).toHaveLength(1);
+  });
+
   test("toml: only inside [vars] / [env.x.vars]", () => {
     const text = [
       'name = "w"',

@@ -38,9 +38,11 @@ Options:
 interface Parsed {
   positional: string[];
   flags: Map<string, string | true>;
+  error?: string;
 }
 
-const VALUE_FLAGS = new Set(["base", "repo", "timeout", "grace"]);
+const VALUE_FLAGS = new Set(["base", "repo", "timeout", "grace", "ref"]);
+const BOOL_FLAGS = new Set(["help", "version", "verbose", "json", "no-install"]);
 
 function parseArgs(argv: string[]): Parsed {
   const positional: string[] = [];
@@ -49,9 +51,12 @@ function parseArgs(argv: string[]): Parsed {
     const a = argv[i] as string;
     if (a.startsWith("--")) {
       const [k, inline] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
-      if (inline !== undefined) flags.set(k, inline);
-      else if (VALUE_FLAGS.has(k)) flags.set(k, argv[++i] ?? "");
-      else flags.set(k, true);
+      if (!VALUE_FLAGS.has(k) && !BOOL_FLAGS.has(k))
+        return { positional, flags, error: `unknown flag --${k}` };
+      const v = inline ?? (VALUE_FLAGS.has(k) ? argv[++i] : undefined);
+      if (VALUE_FLAGS.has(k) && (!v || v.startsWith("--")))
+        return { positional, flags, error: `--${k} needs a value` };
+      flags.set(k, v ?? true);
     } else if (a === "-h") flags.set("help", true);
     else if (a === "-v") flags.set("verbose", true);
     else if (a === "-V") flags.set("version", true);
@@ -79,7 +84,11 @@ function version(): string {
 }
 
 async function main(): Promise<number> {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const { positional, flags, error } = parseArgs(process.argv.slice(2));
+  if (error) {
+    console.error(`flaregate: ${error}`);
+    return 1;
+  }
   const [cmd, ...rest] = positional;
   if (flags.has("version")) {
     console.log(version());

@@ -86,10 +86,6 @@ export function changedFiles(root: string, base: string): Change[] {
   return out;
 }
 
-export function showAt(root: string, sha: string, path: string): string | null {
-  return trySh("git", ["show", `${sha}:${path}`], root);
-}
-
 export function listFiles(root: string): string[] {
   const tracked = sh("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root);
   return [...new Set(tracked.split("\0").filter(Boolean).map(toPosix))].filter((p) =>
