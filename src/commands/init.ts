@@ -101,7 +101,8 @@ const DEV_DEPS = [
   { name: "wrangler", spec: "wrangler" },
   { name: "vitest", spec: "vitest@5" },
   { name: "@cloudflare/vitest-plugin", spec: "@cloudflare/vitest-plugin" },
-  { name: "flaregate", spec: "flaregate" },
+  // Not on npm yet: install from GitHub (its `prepare` builds dist/ with bun).
+  { name: "flaregate", spec: "github:kanchingyg/flaregate" },
 ];
 
 export type PackageManager = "bun" | "pnpm" | "yarn" | "npm";

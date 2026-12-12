@@ -227,18 +227,22 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     expect(lines[0]).toContain("flaregate check ✓ infected 1/2 tests (bun 1 · worker 0)");
 
     write(root, "src/math.ts", 'export const add = (a: number, b: number): number => "x";\n');
-    const bad = fg("check");
-    expect(bad.status).toBe(1);
-    expect(bad.stderr).toContain("src/math.ts:1:");
-    expect(bad.stderr).toContain("TS2322");
-    expect(bad.stderr).not.toContain("\u001b[");
-    expect(bad.stdout).toContain("flaregate check ✗");
+    try {
+      const bad = fg("check");
+      expect(bad.status).toBe(1);
+      // tsc prints `file:1:2` on a TTY and `file(1,2)` otherwise.
+      expect(bad.stderr).toMatch(/src\/math\.ts(:1:|\(1,)/);
+      expect(bad.stderr).toContain("TS2322");
+      expect(bad.stderr).not.toContain("\u001b[");
+      expect(bad.stdout).toContain("flaregate check ✗");
 
-    const json = JSON.parse(fg("check", "--json").stdout);
-    expect(json.steps.find((s: { name: string }) => s.name === "tsc").errors.join()).toContain(
-      "TS2322",
-    );
-    write(root, "src/math.ts", "export const add = (a: number, b: number): number => a + b;\n");
+      const json = JSON.parse(fg("check", "--json").stdout);
+      expect(json.steps.find((s: { name: string }) => s.name === "tsc").errors.join()).toContain(
+        "TS2322",
+      );
+    } finally {
+      write(root, "src/math.ts", "export const add = (a: number, b: number): number => a + b;\n");
+    }
   }, 300_000);
 
   test("ship runs the full gate (incl. Miniflare D1 test + dry-run) and records last-green", () => {
@@ -262,10 +266,14 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     expect(runHook(stopCmd, { stop_hook_active: false }).status).toBe(0); // clean: no-op
 
     write(root, "src/math.ts", 'export const add = (a: number, b: number): number => "x";\n');
-    const stop = runHook(stopCmd, { stop_hook_active: false });
-    expect(stop.status).toBe(2); // tells Claude to keep working
-    expect(stop.stderr).toContain("TS2322");
-    // The agent's retry is re-verified even when Claude Code says the hook already fired.
-    expect(runHook(stopCmd, { stop_hook_active: true }).status).toBe(2);
+    try {
+      const stop = runHook(stopCmd, { stop_hook_active: false });
+      expect(stop.status).toBe(2); // tells Claude to keep working
+      expect(stop.stderr).toContain("TS2322");
+      // The agent's retry is re-verified even when Claude Code says the hook already fired.
+      expect(runHook(stopCmd, { stop_hook_active: true }).status).toBe(2);
+    } finally {
+      write(root, "src/math.ts", "export const add = (a: number, b: number): number => a + b;\n");
+    }
   }, 600_000);
 });

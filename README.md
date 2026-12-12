@@ -5,7 +5,7 @@ A blast-radius test gate for Cloudflare Workers repos written by AI agents. Afte
 ## Install
 
 ```sh
-npx flaregate init      # or: bunx flaregate init
+npx github:kanchingyg/flaregate init      # or: bunx github:kanchingyg/flaregate init
 ```
 
 `init` runs in a git repo with a `package.json`. It adds scripts, devDependencies (installed with the repo's package manager: `packageManager` in `package.json`, else `bun.lock`/`bun.lockb` → `bun add -d`, `pnpm-lock.yaml` → `pnpm add -D`, `yarn.lock` → `yarn add -D`, otherwise `npm install -D`), `biome.json` (ignoring the generated `worker-configuration.d.ts`), `vitest.config.ts` (only once the repo has Worker tests; it has no `include` filter, flaregate passes the files), the Claude Code stop hook, `scripts/ci-gate.mjs` (an existing non-flaregate gate is left alone), and an agent-contract block in `AGENTS.md` between `<!-- flaregate:begin -->` / `<!-- flaregate:end -->`, replaced in place on every run (that is the only copy of the rules: if you use `CLAUDE.md`, have it `@AGENTS.md`). There is no `pre-push` hook: `ship` runs in CI through `ci-gate.mjs`. Every modified file is first copied to `<file>.bak` (and `*.bak` is gitignored), JSON is merged rather than replaced, and running it twice changes nothing.
