@@ -1,6 +1,6 @@
 import { loadConfig } from "../config.ts";
 import { appendDevlog } from "../devlog.ts";
-import { headSha, writeLastGreen } from "../git.ts";
+import { markGreenIfClean } from "../git.ts";
 import { buildPlan } from "../plan.ts";
 import { emit, type OutputMode } from "../report.ts";
 import {
@@ -42,8 +42,7 @@ export async function shipCommand(
   const ok = results.every((r) => r.ok);
   emit({ command: "ship", plan, results, ms, all: true }, opts.mode ?? "compact");
   if (!ok) return 1;
-  const head = headSha(root);
-  if (head) writeLastGreen(root, head);
+  markGreenIfClean(root);
   if (!ci) appendDevlog(root, plan, results);
   return 0;
 }

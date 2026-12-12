@@ -138,6 +138,15 @@ export function listFiles(root: string): string[] {
   );
 }
 
+/** True when nothing but flaregate's own `.cache/` differs from HEAD. */
 export function isClean(root: string): boolean {
-  return sh("git", ["status", "--porcelain"], root).trim() === "";
+  return sh("git", ["status", "--porcelain", "--", ".", ":(exclude).cache"], root).trim() === "";
+}
+
+/** Records HEAD as last-green only for a clean tree (else the baseline would hide uncommitted work). */
+export function markGreenIfClean(root: string): boolean {
+  const head = headSha(root);
+  if (!head || !isClean(root)) return false;
+  writeLastGreen(root, head);
+  return true;
 }
