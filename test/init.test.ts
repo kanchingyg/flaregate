@@ -50,9 +50,7 @@ describe("init", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
     expect(pkg.scripts.ship).toBe("npm run -s flaregate -- ship");
-    expect(pkg.scripts.flaregate).toBe(
-      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/main",
-    );
+    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#main");
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
     expect(existsSync(join(root, "package.json.bak"))).toBe(true);
@@ -72,7 +70,7 @@ describe("init", () => {
     // ship runs in GitHub Actions, never inside the Workers Builds deploy.
     expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(false);
     expect(readFileSync(join(root, ".github/workflows/flaregate.yml"), "utf8")).toContain(
-      "npm run ship",
+      "npm run flaregate -- ship",
     );
     expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(false);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:begin -->");
@@ -171,9 +169,7 @@ describe("package manager detection", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.devDependencies).toEqual({ x: "1" });
     expect(pkg.trustedDependencies).toBeUndefined();
-    expect(pkg.scripts.flaregate).toBe(
-      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/abc123",
-    );
+    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#abc123");
     expect(pkg.scripts.check).toBe("npm run -s flaregate -- check");
     expect(pkg.scripts.lint).toBe("eslint .");
     const cmds = JSON.parse(
@@ -182,7 +178,15 @@ describe("package manager detection", () => {
     expect(cmds).toEqual(["node ux.mjs", "npm run -s flaregate -- hook stop"]);
     runInit(root, { install: false, ref: "def456" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/def456",
+      "npx -y github:kanchingyg/flaregate#def456",
+    );
+  });
+
+  test("a full commit SHA is pinned as a 12-char prefix", () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    runInit(root, { install: false, ref: "72dd82f2716f9b2f2c476e0a38a0ec9015005876" });
+    expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
+      "npx -y github:kanchingyg/flaregate#72dd82f2716f",
     );
   });
 
@@ -220,7 +224,7 @@ describe("cli", () => {
     );
     expect(r.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/abc123",
+      "npx -y github:kanchingyg/flaregate#abc123",
     );
   });
 });

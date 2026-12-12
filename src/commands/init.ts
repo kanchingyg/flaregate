@@ -24,9 +24,11 @@ export const REPO_SPEC = "github:kanchingyg/flaregate";
 const TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
 /**
  * flaregate is never a dependency: it runs through a pinned `npx`, so deploy builds never fetch it.
- * A tarball URL, because npx can't install `github:…#<sha>` ("GitFetcher requires an Arborist constructor").
+ * A git spec so private-repo access uses the developer's git credentials. A full 40-char SHA is cut
+ * to 12: npx can't install `github:…#<full sha>` ("GitFetcher requires an Arborist constructor").
  */
-export const runner = (ref = "main"): string => `npx -y ${TARBALL}${ref}`;
+export const runner = (ref = "main"): string =>
+  `npx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
 const isRunner = (s: string): boolean =>
   s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
 

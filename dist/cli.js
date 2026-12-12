@@ -1324,7 +1324,7 @@ import { dirname as dirname6, join as join9 } from "node:path";
 import { fileURLToPath } from "node:url";
 var REPO_SPEC = "github:kanchingyg/flaregate";
 var TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
-var runner = (ref = "main") => `npx -y ${TARBALL}${ref}`;
+var runner = (ref = "main") => `npx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
 var isRunner = (s) => s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
 function templatesDir() {
   let dir = dirname6(fileURLToPath(import.meta.url));
