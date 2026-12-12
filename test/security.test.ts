@@ -1,0 +1,135 @@
+/** biome-ignore-all lint/suspicious/noTemplateCurlyInString: fixtures are source code as text */
+import { afterAll, describe, expect, test } from "bun:test";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+import { emit } from "../src/report.ts";
+import {
+  findUnboundPrepare,
+  findWranglerSecrets,
+  runSecurityScan,
+  securityStep,
+} from "../src/security.ts";
+import { cleanup, mkRepo } from "./helpers.ts";
+
+afterAll(cleanup);
+
+describe("D1 prepare() without .bind()", () => {
+  test("flags interpolated templates and concatenation, with exact file:line:col", () => {
+    const src = [
+      "export async function a(db: D1Database, id: string) {",
+      "  return db.prepare(`SELECT * FROM t WHERE id = ${id}`).all();",
+      "}",
+      'export const b = (env: Env, n: string) => env.DB.prepare("SELECT * FROM t WHERE n = \'" + n + "\'");',
+    ].join("\n");
+    const f = findUnboundPrepare("src/q.ts", src);
+    expect(f).toHaveLength(2);
+    expect(f[0]).toStartWith("src/q.ts:2:21 D1 prepare()");
+    expect(f[1]).toStartWith("src/q.ts:4:");
+  });
+
+  test("allows .bind(), static SQL and UPPER_CASE constants", () => {
+    const src = [
+      'const TABLE = "notes";',
+      'db.prepare("SELECT * FROM t WHERE id = ?").bind(id);',
+      "db.prepare(`SELECT * FROM ${TABLE} WHERE id = ?`).bind(id);",
+      'db.prepare("SELECT 1 " + "FROM t");',
+      // real-world (SGS): placeholders interpolated, values bound
+      "const ph = ids.map(() => '?').join(', ');",
+      "await db.prepare(`SELECT * FROM j WHERE id IN (${ph})`).bind(...ids).all();",
+      "stmt.prepare();",
+    ].join("\n");
+    expect(findUnboundPrepare("src/ok.ts", src)).toEqual([]);
+  });
+});
+
+describe("wrangler vars secrets", () => {
+  test("jsonc: flags secret-looking keys with real values, top-level and per env", () => {
+    const text = `{
+  // comment
+  "vars": { "API_KEY": "sk_live_abc123", "PUBLIC_URL": "https://x", "AUTH_TOKEN": "" },
+  "env": { "staging": { "vars": { "DB_PASSWORD": "hunter2", "STRIPE_SECRET": "changeme" } } }
+}`;
+    const f = findWranglerSecrets("wrangler.jsonc", text);
+    expect(f).toHaveLength(2);
+    expect(f[0]).toStartWith("wrangler.jsonc:3:1 vars.API_KEY");
+    expect(f[1]).toContain("vars.DB_PASSWORD");
+    expect(f.join()).not.toContain("PUBLIC_URL");
+  });
+
+  test("toml: only inside [vars] / [env.x.vars]", () => {
+    const text = [
+      'name = "w"',
+      'api_token = "not-in-vars"',
+      "[vars]",
+      'GITHUB_TOKEN = "ghp_realvalue"',
+      'MODE = "prod"',
+      "[env.prod.vars]",
+      'SESSION_SECRET = "abc"',
+      "[[d1_databases]]",
+      'binding = "DB"',
+    ].join("\n");
+    const f = findWranglerSecrets("wrangler.toml", text);
+    expect(f.map((l) => l.split(" ")[0])).toEqual(["wrangler.toml:4:1", "wrangler.toml:7:1"]);
+  });
+});
+
+describe("repo scan", () => {
+  test("tracked .dev.vars and missing lockfile are flagged; .example is fine", () => {
+    const root = mkRepo({
+      "package.json": "{}\n",
+      ".dev.vars": "SECRET=1\n",
+      ".dev.vars.example": "SECRET=\n",
+      "workers/crm/.dev.vars.staging": "X=1\n",
+    });
+    const { findings } = runSecurityScan(root, DEFAULT_CONFIG);
+    expect(findings.filter((f) => f.includes(".dev.vars file is tracked"))).toHaveLength(2);
+    expect(findings.join()).not.toContain(".dev.vars.example");
+    expect(findings.some((f) => f.includes("no committed lockfile"))).toBe(true);
+  });
+
+  test("clean repo: no findings", () => {
+    const root = mkRepo({
+      "package.json": "{}\n",
+      "package-lock.json": "{}\n",
+      "src/q.ts":
+        'export const q = (db: D1Database, id: string) => db.prepare("SELECT ?").bind(id);\n',
+    });
+    expect(runSecurityScan(root, DEFAULT_CONFIG).findings).toEqual([]);
+  });
+
+  test("warn mode passes with '!' and shows findings compactly; true blocks; false is off", () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    const warn = securityStep(root, DEFAULT_CONFIG);
+    expect(warn).toMatchObject({ ok: true, warn: true });
+    let err = "";
+    let out = "";
+    const plan = {
+      generatedAt: "",
+      baseline: { sha: "0000000", source: "last-green" as const },
+      mode: "full" as const,
+      fullSweep: [],
+      affected: [],
+      deleted: [],
+      interactions: [],
+      cone: [],
+      runtimeEdges: [],
+      tests: { bun: [], worker: [] },
+      allTests: { bun: [], worker: [] },
+      lintFiles: [],
+    };
+    emit({ command: "ship", plan, results: [warn], ms: 5, all: true }, "compact", {
+      out: (s) => {
+        out += s;
+      },
+      err: (s) => {
+        err += s;
+      },
+    });
+    expect(out).toContain("flaregate ship ✓");
+    expect(out).toContain("security !");
+    expect(err).toContain("── security ! ──");
+    expect(err).toContain("no committed lockfile");
+
+    expect(securityStep(root, { ...DEFAULT_CONFIG, security: true }).ok).toBe(false);
+    expect(securityStep(root, { ...DEFAULT_CONFIG, security: false }).skipped).toBe(true);
+  });
+});

@@ -39,6 +39,7 @@ describe("init", () => {
       "wrangler.jsonc": '{ "name": "x" }\n',
       "AGENTS.md": "# Agents\n\nhello\n",
       ".gitignore": "node_modules\n",
+      "test/a.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv;\n',
     });
     write(root, ".git/hooks/pre-push", "#!/bin/sh\necho old\n");
     write(
@@ -58,13 +59,15 @@ describe("init", () => {
     const biome = JSON.parse(readFileSync(join(root, "biome.json"), "utf8"));
     expect(biome.formatter.indentStyle).toBe("tab");
     expect(biome.linter.rules.nursery.noFloatingPromises).toBe("error");
+    expect(biome.files.includes).toContain("!**/worker-configuration.d.ts");
+    expect(readFileSync(join(root, ".gitignore"), "utf8")).toContain("*.bak");
     expect(biome.linter.domains.types).toBe("all");
     expect(existsSync(join(root, "biome.json.bak"))).toBe(true);
 
     expect(readFileSync(join(root, "vitest.config.ts"), "utf8")).toContain('"./wrangler.jsonc"');
     expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(true);
     expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(true);
-    expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:start -->");
+    expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:begin -->");
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("hello");
     expect(existsSync(join(root, "AGENTS.md.bak"))).toBe(true);
     expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
@@ -85,8 +88,38 @@ describe("init", () => {
     git(root, "status");
   });
 
+  test("pure-Bun repo: no vitest.config, and a foreign ci-gate is left alone", async () => {
+    const root = mkRepo({
+      "package.json": '{ "name": "y" }\n',
+      "wrangler.jsonc": '{ "name": "y" }\n',
+      "src/a.test.ts": 'import { test } from "bun:test";\ntest("a", () => {});\n',
+      "scripts/ci-gate.mjs": "// my own gate\n",
+    });
+    await runInit(root, opts);
+    expect(existsSync(join(root, "vitest.config.ts"))).toBe(false);
+    expect(readFileSync(join(root, "scripts/ci-gate.mjs"), "utf8")).toBe("// my own gate\n");
+  });
+
   test("fails without package.json", async () => {
     const root = mkRepo({ "a.txt": "x" });
     await expect(runInit(root, opts)).rejects.toThrow(/package.json/);
+  });
+});
+
+describe("AGENTS.md block", () => {
+  test("replaces in place, migrates the v0.1 marker, and drops duplicate blocks", async () => {
+    const { upsertBlock } = await import("../src/commands/init.ts");
+    const root = mkRepo({
+      "AGENTS.md":
+        "# A\n\n<!-- flaregate:start -->\nold rules\n<!-- flaregate:end -->\n\n## Mine\n\n" +
+        "<!-- flaregate:begin -->\nstale copy\n<!-- flaregate:end -->\n",
+    });
+    const file = join(root, "AGENTS.md");
+    expect(upsertBlock(file, "new rules", true)).toBe("updated");
+    const text = readFileSync(file, "utf8");
+    expect(text).toBe(
+      "# A\n\n<!-- flaregate:begin -->\nnew rules\n<!-- flaregate:end -->\n\n## Mine\n\n",
+    );
+    expect(upsertBlock(file, "new rules", true)).toBe("unchanged");
   });
 });

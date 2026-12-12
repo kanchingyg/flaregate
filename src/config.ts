@@ -17,6 +17,8 @@ export interface FlaregateConfig {
   migrations: string[];
   /** Above this many infected tests, just run all of them. */
   fullSweepThreshold: number;
+  /** Static security checks in `ship`: "warn" (default, never blocks), true/"error" (blocks), false (off). */
+  security: boolean | "warn" | "error";
 }
 
 export const DEFAULT_CONFIG: FlaregateConfig = {
@@ -40,6 +42,7 @@ export const DEFAULT_CONFIG: FlaregateConfig = {
   routeRegistry: ["src/routes.ts", "src/router.ts", "src/routes/index.ts"],
   migrations: ["migrations/**/*.sql", "**/migrations/**/*.sql"],
   fullSweepThreshold: 200,
+  security: "warn",
 };
 
 export const PLAN_PATH = ".cache/affected/plan.json";

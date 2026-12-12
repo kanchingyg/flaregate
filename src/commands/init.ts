@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -9,8 +10,9 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadConfig } from "../config.ts";
 import { isClean } from "../git.ts";
-import { WRANGLER_NAMES } from "../plan.ts";
+import { buildPlan, WRANGLER_NAMES } from "../plan.ts";
 import { parseJsonc, resolveBin, run, sh, trySh } from "../util.ts";
 
 export interface InitOpts {
@@ -101,7 +103,7 @@ const DEV_DEPS = [
   { name: "typescript", spec: "typescript@7" },
   { name: "@biomejs/biome", spec: "@biomejs/biome@2.6.10" },
   { name: "wrangler", spec: "wrangler" },
-  { name: "vitest", spec: "vitest@^4.1.0" },
+  { name: "vitest", spec: "vitest@^5" },
   { name: "@cloudflare/vitest-plugin", spec: "@cloudflare/vitest-plugin" },
   { name: "flaregate", spec: "flaregate" },
 ];
@@ -125,25 +127,31 @@ function hasHook(list: unknown, command: string): boolean {
   );
 }
 
-function upsertBlock(
+export const BLOCK_BEGIN = "<!-- flaregate:begin -->";
+export const BLOCK_END = "<!-- flaregate:end -->";
+// Every flaregate block, including the v0.1 `flaregate:start` marker, so re-runs replace it.
+const BLOCK_RE = /<!-- flaregate:(?:begin|start) -->[\s\S]*?<!-- flaregate:end -->\n?/g;
+
+/** Replace the flaregate block in place (first position), dropping stale duplicates. */
+export function upsertBlock(
   file: string,
   snippet: string,
   create: boolean,
 ): "created" | "updated" | "unchanged" | "absent" {
-  const START = "<!-- flaregate:start -->";
-  const END = "<!-- flaregate:end -->";
-  const block = `${START}\n${snippet.trim()}\n${END}`;
+  const block = `${BLOCK_BEGIN}\n${snippet.trim()}\n${BLOCK_END}\n`;
   if (!existsSync(file)) {
     if (!create) return "absent";
-    writeFileSync(file, `${block}\n`);
+    writeFileSync(file, block);
     return "created";
   }
   const text = readFileSync(file, "utf8");
-  const s = text.indexOf(START);
-  const e = text.indexOf(END);
-  let next: string;
-  if (s !== -1 && e > s) next = text.slice(0, s) + block + text.slice(e + END.length);
-  else next = `${text.replace(/\s*$/, "")}\n\n${block}\n`;
+  let placed = false;
+  let next = text.replace(BLOCK_RE, () => {
+    if (placed) return "";
+    placed = true;
+    return block;
+  });
+  if (!placed) next = `${text.replace(/\s*$/, "")}\n\n${block}`;
   return writeSafe(file, next);
 }
 
@@ -253,6 +261,12 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
       nursery.noFloatingPromises = "error";
       const domains = ensureObj(linter, "domains");
       domains.types = "all";
+      // `wrangler types` output is generated and full of `any`: never lint it.
+      const files = ensureObj(next, "files");
+      const includes = Array.isArray(files.includes) ? (files.includes as string[]) : ["**"];
+      if (!includes.some((g) => g.includes("worker-configuration.d.ts"))) {
+        files.includes = [...includes, "!**/worker-configuration.d.ts"];
+      }
       const changed = writeJsonIfChanged(file, cur, next, detectIndent(text));
       add(
         changed ? "done" : "skipped",
@@ -269,6 +283,14 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     );
     if (hasVitest) add("skipped", "vitest.config already exists (not modified)");
     else if (!wr) add("skipped", "vitest.config.ts not written (no wrangler config found)");
+    else if (
+      buildPlan({ root, config: loadConfig(root), write: false }).allTests.worker.length === 0
+    )
+      // A pure-Bun repo (like most early Workers repos) doesn't need it yet.
+      add(
+        "skipped",
+        "vitest.config.ts not written (no worker tests yet; re-run init after adding *.worker.test.ts)",
+      );
     else {
       writeFileSync(
         join(root, "vitest.config.ts"),
@@ -315,11 +337,12 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     const stop = Array.isArray(hooks.Stop) ? hooks.Stop : [];
     const post = Array.isArray(hooks.PostToolUse) ? hooks.PostToolUse : [];
     if (!hasHook(stop, CLAUDE_STOP))
-      stop.push({ hooks: [{ type: "command", command: CLAUDE_STOP }] });
+      // Claude's default hook timeout is 60s; a cold full tsc + tests can exceed that.
+      stop.push({ hooks: [{ type: "command", command: CLAUDE_STOP, timeout: 600 }] });
     if (!hasHook(post, CLAUDE_POST_EDIT)) {
       post.push({
         matcher: "Edit|Write|MultiEdit",
-        hooks: [{ type: "command", command: CLAUDE_POST_EDIT }],
+        hooks: [{ type: "command", command: CLAUDE_POST_EDIT, timeout: 30 }],
       });
     }
     hooks.Stop = stop;
@@ -335,8 +358,17 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
 
   // 7. ci-gate
   {
-    const r = writeSafe(join(root, "scripts", "ci-gate.mjs"), readTemplate("ci-gate.mjs"));
-    add(r === "unchanged" ? "skipped" : "done", `scripts/ci-gate.mjs ${r}`);
+    const gate = join(root, "scripts", "ci-gate.mjs");
+    if (existsSync(gate) && !readFileSync(gate, "utf8").includes("flaregate")) {
+      // The repo already has its own Workers Builds gate: never replace it.
+      add(
+        "note",
+        "scripts/ci-gate.mjs exists and isn't flaregate's: left as is. Add `npx --no-install flaregate ship` to it.",
+      );
+    } else {
+      const r = writeSafe(gate, readTemplate("ci-gate.mjs"));
+      add(r === "unchanged" ? "skipped" : "done", `scripts/ci-gate.mjs ${r}`);
+    }
     add(
       "note",
       "Set the Workers Builds build command to: node scripts/ci-gate.mjs (or chain it before your deploy command).",
@@ -357,15 +389,19 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     if (c !== "absent") add(c === "unchanged" ? "skipped" : "done", `CLAUDE.md ${c}`);
   }
 
-  // 9. .gitignore
+  // 9. .gitignore: append-only (never rewrites a line), so no .bak is needed.
+  //    `*.bak` keeps init's own backups out of commits.
   {
     const file = join(root, ".gitignore");
     const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-    if (text.split(/\r?\n/).some((l) => l.trim() === ".cache/" || l.trim() === ".cache")) {
-      add("skipped", ".gitignore already ignores .cache/");
-    } else {
-      writeSafe(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}.cache/\n`);
-      add("done", ".gitignore: added .cache/");
+    const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+    const want = [".cache/", "*.bak"].filter(
+      (l) => !have.has(l) && !(l === ".cache/" && have.has(".cache")),
+    );
+    if (want.length === 0) add("skipped", ".gitignore already ignores .cache/ and *.bak");
+    else {
+      appendFileSync(file, `${text && !text.endsWith("\n") ? "\n" : ""}${want.join("\n")}\n`);
+      add("done", `.gitignore: added ${want.join(", ")}`);
     }
   }
 

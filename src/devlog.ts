@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { headSha } from "./git.ts";
 import type { Plan } from "./plan.ts";
 import { mark } from "./report.ts";
-import type { StepResult } from "./util.ts";
+import { resolveBin, type StepResult } from "./util.ts";
 
 const CAP = 15;
 
@@ -29,6 +30,7 @@ export function appendDevlog(root: string, plan: Plan, results: StepResult[]): v
     .join(" · ");
   const entry = [
     `## ${new Date().toISOString()} · ship ${sha}`,
+    "",
     list("Affected", plan.affected),
     list("Interactions", plan.interactions),
     list("Cone", plan.cone),
@@ -37,4 +39,8 @@ export function appendDevlog(root: string, plan: Plan, results: StepResult[]): v
   ].join("\n");
   if (!existsSync(file)) writeFileSync(file, "# DEVLOG\n\n");
   appendFileSync(file, `${entry}\n`);
+  // Biome formats markdown too: normalise the file with the repo's own biome, or the
+  // next `biome ci` (in ship) fails on the DEVLOG this ship just wrote.
+  const biome = resolveBin(root, "@biomejs/biome", "biome");
+  if (biome) spawnSync("node", [biome, "format", "--write", file], { cwd: root, stdio: "ignore" });
 }

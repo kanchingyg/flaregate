@@ -25,6 +25,8 @@ export interface StepResult {
   name: string;
   ok: boolean;
   skipped?: boolean;
+  /** Passed, but has findings worth showing (warn-only steps). */
+  warn?: boolean;
   ms: number;
   output: string;
 }

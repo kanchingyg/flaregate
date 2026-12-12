@@ -8,19 +8,46 @@ A blast-radius test gate for Cloudflare Workers repos written by AI agents. Afte
 npx flaregate init      # or: bunx flaregate init
 ```
 
-`init` runs in a git repo with a `package.json`. It adds scripts, devDependencies (via `npm install -D`, because deploys use `npm ci`), `biome.json`, `vitest.config.ts` (when a wrangler config exists), a `pre-push` git hook, Claude Code hooks, `scripts/ci-gate.mjs`, a skill, and an agent-contract block in `AGENTS.md` (and `CLAUDE.md` if present). Every modified file is first copied to `<file>.bak`, JSON is merged rather than replaced, and running it twice changes nothing.
+`init` runs in a git repo with a `package.json`. It adds scripts, devDependencies (via `npm install -D`, because deploys use `npm ci`), `biome.json` (ignoring the generated `worker-configuration.d.ts`), `vitest.config.ts` (only once the repo has Worker tests), a `pre-push` git hook, Claude Code hooks, `scripts/ci-gate.mjs` (an existing non-flaregate gate is left alone), a skill, and an agent-contract block in `AGENTS.md` (and `CLAUDE.md` if present) between `<!-- flaregate:begin -->` / `<!-- flaregate:end -->`, replaced in place on every run. Every modified file is first copied to `<file>.bak` (and `*.bak` is gitignored), JSON is merged rather than replaced, and running it twice changes nothing.
 
 Flags: `--no-install`, `--reformat` (clean tree required; commits a Biome reformat and adds it to `.git-blame-ignore-revs`), `--yes`.
 
 ## The three commands
 
-| Command                                   | When                             | What it does                                                                                                                                                                                                |
-| ----------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `flaregate check [--base <ref>] [--json]` | after every edit                 | Biome (with `--write`) on changed files, full `tsc --noEmit`, infected Bun tests, infected Worker tests. One summary line, exit 1 on failure.                                                               |
-| `flaregate ship`                          | before reporting done or pushing | `biome ci .`, `tsc --noEmit`, all tests, optional `wrangler-doctor` / `exports-shadow`, then `wrangler deploy --dry-run`. On a clean pass it records HEAD as last-green and appends a block to `DEVLOG.md`. |
-| `flaregate verify [sha]`                  | after pushing                    | Polls the Workers Builds check run through `gh` until it passes (0), fails (1) or times out (2). `--repo`, `--timeout <sec>` (default 1200).                                                                |
+| Command                          | When                             | What it does                                                                                                                                                                                                                     |
+| -------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `flaregate check [--base <ref>]` | after every edit                 | Biome (with `--write`) on changed files, full `tsc --noEmit`, infected Bun tests, infected Worker tests. One summary line, exit 1 on failure.                                                                                    |
+| `flaregate ship`                 | before reporting done or pushing | `biome ci .`, `tsc --noEmit`, all tests, optional `wrangler-doctor` / `exports-shadow`, the `security` scan, then `wrangler deploy --dry-run`. On a clean pass it records HEAD as last-green and appends a block to `DEVLOG.md`. |
+| `flaregate verify [sha]`         | after pushing                    | Polls the Workers Builds check run through `gh` until it passes (0), fails (1) or times out (2). `--repo`, `--timeout <sec>` (default 1200).                                                                                     |
 
 Also: `flaregate plan` (print the plan JSON), `flaregate mark-green`, `flaregate hook <stop|post-edit>` (Claude Code hooks, JSON on stdin).
+
+## Output
+
+Built for agents: the default output is as small as it can be while staying actionable.
+
+| Mode            | Pass                                                                             | Fail                                                                                                                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| default         | one line: status, infected/total tests, per-step marks, ran/skipped, time        | only the failing steps, with ANSI, banners and passing lines stripped, duplicates collapsed as `(xN)`, exact `file:line:col` and failing test names kept, capped at 40 lines (`... (+N lines, re-run with --verbose)`) |
+| `--json`        | `{ command, ok, mode, ms, tests, steps: [{ name, ok, skipped, ms, errors[] }] }` | same shape; `errors[]` holds the diagnostic lines                                                                                                                                                                      |
+| `-v, --verbose` | full raw tool output                                                             | full raw tool output                                                                                                                                                                                                   |
+
+Step marks: `✓` pass, `✗` fail, `!` warning (passed, findings shown), `–` skipped.
+
+```
+flaregate check ✓ infected 66/258 tests (bun 66 · worker 0) · lint ✓ tsc ✓ bun ✓ worker – · ran 3 skipped 1 · 6.0s · base last-green 1943163
+```
+
+## Security scan (`ship`)
+
+Deterministic and static (no CVE tables, no network). Warn-only by default: findings print under `── security ! ──` but never block.
+
+- D1 `prepare()` whose SQL is built by `${…}` interpolation or `+` concatenation instead of `?` + `.bind()` (parsed with `oxc-parser`; `UPPER_CASE` constants and `.prepare(…).bind(…)` chains, e.g. `IN (${placeholders})`, are allowed).
+- `.dev.vars*` files tracked by git (`.example` / `.sample` / `.template` are fine).
+- Secret-looking keys (`*_TOKEN`, `*_SECRET`, `API_KEY`, `PASSWORD`, …) with real values in wrangler `vars` (root, `env.*`, and nested Workers; jsonc and toml).
+- No committed lockfile.
+
+Set `"security": true` (or `"error"`) to make findings block `ship`, or `false` to turn the scan off.
 
 ## Runtime split
 
@@ -61,12 +88,20 @@ Optional `flaregate.config.json` (or a `"flaregate"` key in `package.json`). Key
 | `routeRegistry`      | `["src/routes.ts", "src/router.ts", "src/routes/index.ts"]`                                                                                                                                           |
 | `migrations`         | `["migrations/**/*.sql", "**/migrations/**/*.sql"]`                                                                                                                                                   |
 | `fullSweepThreshold` | `200`                                                                                                                                                                                                 |
+| `security`           | `"warn"` (`true`/`"error"` blocks `ship`, `false` disables)                                                                                                                                           |
+
+`fullSweep`, `routeRegistry`, `migrations` and `workerTests` add to the defaults; `sources` and `tests` replace them.
 
 ## Environment
 
 - `WORKERS_CI=1` (set by Workers Builds): `ship` skips the dry-run and the DEVLOG entry. `scripts/ci-gate.mjs` is a no-op elsewhere.
 - `FLAREGATE_REPO`: default repo for `verify`.
+- `FLAREGATE_DISABLE=1`: every Claude hook exits 0 immediately (kill switch). Hooks also fail open: an internal flaregate error prints one line and exits 0, so it can never brick a session. Only a real check failure returns 2 ("keep working").
 
-## Optional companions
+## Adopting on an existing repo
 
-Not wired in, only suggestions: `worktree-boot` (fast per-worktree setup), `dbwatch` (watch D1 schema drift), `agent-cassette` (record and replay agent runs). `wrangler-doctor` and `exports-shadow` are run by `ship` when installed.
+`init --reformat` makes one Biome formatting commit (and ignores it in `git blame`). Formatting can't fix lint-rule violations: after the first `ship`, expect a one-time lint backlog (on a 950-file repo: 66 errors, 543 warnings; only errors fail). Clear the errors, or tune `biome.json`, before relying on the `pre-push` hook.
+
+## Optional tools
+
+`wrangler-doctor` and `exports-shadow` are run by `ship` when installed. Nothing else is wired in.

@@ -1,6 +1,6 @@
 {
   "name": "flaregate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Blast-radius testing gate for Cloudflare Workers repos written by AI agents: infected-file check, full ship gate, live deploy verdict.",
   "type": "module",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "test": "bun test",
+    "test:e2e": "bun run build && FLAREGATE_E2E=1 bun test test/e2e.test.ts --timeout 600000",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {

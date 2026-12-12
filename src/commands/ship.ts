@@ -2,7 +2,7 @@ import { loadConfig } from "../config.ts";
 import { appendDevlog } from "../devlog.ts";
 import { headSha, writeLastGreen } from "../git.ts";
 import { buildPlan } from "../plan.ts";
-import { printFailures, summaryLine } from "../report.ts";
+import { emit, type OutputMode } from "../report.ts";
 import {
   biomeCi,
   bunTests,
@@ -12,14 +12,19 @@ import {
   wranglerDoctor,
   wranglerDryRun,
 } from "../runner.ts";
+import { securityStep } from "../security.ts";
 import type { StepResult } from "../util.ts";
 
-export async function shipCommand(root: string, opts: { base?: string } = {}): Promise<number> {
+export async function shipCommand(
+  root: string,
+  opts: { base?: string; mode?: OutputMode } = {},
+): Promise<number> {
   const start = performance.now();
   const ci = process.env.WORKERS_CI === "1";
+  const config = loadConfig(root);
   const plan = buildPlan({
     root,
-    config: loadConfig(root),
+    config,
     ...(opts.base ? { base: opts.base } : {}),
   });
   const parallel = await Promise.all([
@@ -30,13 +35,12 @@ export async function shipCommand(root: string, opts: { base?: string } = {}): P
     wranglerDoctor(root),
     exportsShadow(root),
   ]);
-  const results: StepResult[] = [...parallel];
+  const results: StepResult[] = [...parallel, securityStep(root, config)];
   // Workers Builds deploys right after this gate, so its dry-run is redundant there.
   if (!ci) results.push(await wranglerDryRun(root));
   const ms = performance.now() - start;
   const ok = results.every((r) => r.ok);
-  printFailures(results);
-  console.log(summaryLine({ command: "ship", plan, results, ms, all: true }));
+  emit({ command: "ship", plan, results, ms, all: true }, opts.mode ?? "compact");
   if (!ok) return 1;
   const head = headSha(root);
   if (head) writeLastGreen(root, head);

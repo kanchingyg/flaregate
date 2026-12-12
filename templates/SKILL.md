@@ -16,6 +16,12 @@ A blast-radius test gate: each run computes the files "infected" since the last 
 - After `ship`, an Affected / Interactions / Cone / Checked block is appended to `DEVLOG.md`. Cite it in your report.
 - After pushing: `npx flaregate verify <sha>` for the live Workers Builds verdict (exit 0 ok, 1 failed, 2 timeout).
 
+## Output
+
+- Default: one line on pass. On fail, only failing steps: ANSI/banners/passing lines stripped, duplicates collapsed `(xN)`, `file:line:col` and failing test names kept, capped at 40 lines.
+- `--json`: `steps: [{ name, ok, skipped, ms, errors[] }]`. `-v` / `--verbose`: full raw output.
+- Marks: `✓` pass, `✗` fail, `!` warning (security findings; warn-only unless `"security": true`), `–` skipped.
+
 ## Reading the plan
 
 `npx flaregate plan` (or `.cache/affected/plan.json` after any run):
@@ -32,4 +38,5 @@ A blast-radius test gate: each run computes the files "infected" since the last 
 
 - Miniflare under Bun fails with `ECONNRESET`: worker tests must run under Node. flaregate always starts vitest as `node <vitest bin>`.
 - TypeScript 7 `tsc` is the native compiler; flaregate runs it in full (`tsc --noEmit`) on every run, never per file.
+- A hook misbehaving: `FLAREGATE_DISABLE=1` turns every flaregate hook into a no-op. Hooks fail open on internal errors.
 - Wrong baseline: `npx flaregate check --base <ref>`, or `npx flaregate mark-green` once the tree is known good.

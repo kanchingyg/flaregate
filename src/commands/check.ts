@@ -1,6 +1,6 @@
 import { loadConfig } from "../config.ts";
 import { buildPlan, type Plan } from "../plan.ts";
-import { printFailures, summaryLine } from "../report.ts";
+import { emit, type OutputMode, summaryLine } from "../report.ts";
 import { biomeCheck, bunTests, typecheck, workerTests } from "../runner.ts";
 import type { StepResult } from "../util.ts";
 
@@ -32,20 +32,9 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
 
 export async function checkCommand(
   root: string,
-  opts: { base?: string; json?: boolean },
+  opts: { base?: string; mode?: OutputMode },
 ): Promise<number> {
   const out = await runCheck(root, opts);
-  if (opts.json) {
-    console.log(
-      JSON.stringify(
-        { plan: out.plan, ok: out.ok, results: out.results, summary: out.summary },
-        null,
-        2,
-      ),
-    );
-    return out.ok ? 0 : 1;
-  }
-  printFailures(out.results);
-  console.log(out.summary);
+  emit({ command: "check", ...out }, opts.mode ?? "compact");
   return out.ok ? 0 : 1;
 }

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { trySh } from "../util.ts";
+import type { OutputMode } from "../report.ts";
+import { fmtMs, trySh } from "../util.ts";
 
 interface CheckRun {
   name: string;
@@ -26,7 +27,7 @@ function gh(args: string[], cwd: string): { ok: boolean; out: string; missing: b
 
 export async function verifyCommand(
   root: string,
-  opts: { sha?: string; repo?: string; timeout?: number; interval?: number },
+  opts: { sha?: string; repo?: string; timeout?: number; interval?: number; mode?: OutputMode },
 ): Promise<number> {
   const probe = gh(["--version"], root);
   if (probe.missing) {
@@ -59,6 +60,45 @@ export async function verifyCommand(
   const interval = opts.interval ?? 20_000;
   const deadline = Date.now() + timeoutMs;
   const printed = new Map<string, string>();
+  const mode = opts.mode ?? "compact";
+  const start = Date.now();
+  let last: CheckRun[] = [];
+  // One verdict line (compact/verbose) or one JSON object; progress lines only with --verbose.
+  const finish = (code: 0 | 1 | 2, verdict: string): 0 | 1 | 2 => {
+    const ms = Date.now() - start;
+    if (mode === "json") {
+      console.log(
+        JSON.stringify(
+          {
+            command: "verify",
+            ok: code === 0,
+            verdict,
+            repo,
+            sha,
+            ms,
+            steps: last.map((c) => ({
+              name: c.name,
+              ok: c.status === "completed" && GOOD.has(c.conclusion ?? ""),
+              skipped: c.conclusion === "skipped",
+              ms: 0,
+              errors:
+                c.status === "completed" && !GOOD.has(c.conclusion ?? "")
+                  ? [`${c.conclusion} ${c.details_url ?? ""}`.trim()]
+                  : [],
+            })),
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      const sym = code === 0 ? "✓" : "✗";
+      console.log(
+        `flaregate verify ${sym} ${verdict} ${short} · ${last.length} build(s) · ${fmtMs(ms)}`,
+      );
+    }
+    return code;
+  };
 
   for (;;) {
     const r = gh(["api", `repos/${repo}/commits/${sha}/check-runs?per_page=100`], root);
@@ -70,7 +110,8 @@ export async function verifyCommand(
         /* transient: retry */
       }
       const cf = runs.filter((c) => c.app?.slug === "cloudflare-workers-and-pages");
-      for (const c of cf) {
+      last = cf;
+      for (const c of mode === "verbose" ? cf : []) {
         const line = `${c.name}: ${c.status}${c.conclusion ? ` (${c.conclusion})` : ""}`;
         if (printed.get(c.name) !== line) {
           printed.set(c.name, line);
@@ -79,19 +120,17 @@ export async function verifyCommand(
       }
       const bad = cf.find((c) => c.status === "completed" && !GOOD.has(c.conclusion ?? ""));
       if (bad) {
-        console.log(
-          `BUILD FAILED ${bad.name}: ${bad.conclusion} ${bad.details_url ?? ""}`.trimEnd(),
-        );
-        return 1;
+        if (mode !== "json") {
+          console.error(`${bad.name}: ${bad.conclusion} ${bad.details_url ?? ""}`.trimEnd());
+        }
+        return finish(1, "BUILD FAILED");
       }
       if (cf.length > 0 && cf.every((c) => c.status === "completed")) {
-        console.log(`BUILD OK ${short}`);
-        return 0;
+        return finish(0, "BUILD OK");
       }
     }
     if (Date.now() + interval > deadline) {
-      console.log("BUILD TIMEOUT");
-      return 2;
+      return finish(2, "BUILD TIMEOUT");
     }
     await sleep(interval);
   }

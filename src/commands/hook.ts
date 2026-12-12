@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { loadConfig } from "../config.ts";
 import { BIOME_EXT, buildPlan } from "../plan.ts";
+import { formatFailures } from "../report.ts";
 import { resolveBin, run } from "../util.ts";
 import { runCheck } from "./check.ts";
 
@@ -17,8 +18,33 @@ async function readStdinJson(): Promise<Record<string, unknown>> {
   }
 }
 
-export async function hookCommand(root: string, which: string | undefined): Promise<number> {
-  const input = await readStdinJson();
+/**
+ * Claude Code hook entry. Fail-safe by design: `FLAREGATE_DISABLE=1` turns every hook into a
+ * no-op, and any unexpected crash exits 0 (fail open) so a flaregate bug never bricks a session.
+ * Only a real, completed check failure returns 2 (which tells Claude to keep working).
+ */
+export async function hookCommand(
+  root: string,
+  which: string | undefined,
+  /** Hook payload; read from stdin when omitted (tests pass it directly). */
+  input?: Record<string, unknown>,
+): Promise<number> {
+  if (process.env.FLAREGATE_DISABLE === "1") return 0;
+  try {
+    return await runHook(root, which, input ?? (await readStdinJson()));
+  } catch (e) {
+    process.stderr.write(
+      `flaregate hook ${which ?? "?"}: internal error, failing open: ${e instanceof Error ? e.message : String(e)}\n`,
+    );
+    return 0;
+  }
+}
+
+async function runHook(
+  root: string,
+  which: string | undefined,
+  input: Record<string, unknown>,
+): Promise<number> {
   if (which === "stop") {
     if (input.stop_hook_active === true) return 0; // prevents an infinite stop loop
     // Chat-only turns change nothing: skip the full tsc instead of paying for it every stop.
@@ -26,11 +52,7 @@ export async function hookCommand(root: string, which: string | undefined): Prom
     if (peek.affected.length === 0 && peek.deleted.length === 0) return 0;
     const out = await runCheck(root, {});
     if (out.ok) return 0;
-    const failing = out.results
-      .filter((r) => !r.ok)
-      .map((r) => `── ${r.name} failed ──\n${r.output.trim()}`)
-      .join("\n\n");
-    process.stderr.write(`${failing}\n\n${out.summary}\n`);
+    process.stderr.write(`${formatFailures(out.results, "compact")}\n\n${out.summary}\n`);
     return 2;
   }
   if (which === "post-edit") {

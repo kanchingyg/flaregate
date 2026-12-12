@@ -8,6 +8,7 @@ import { verifyCommand } from "./commands/verify.ts";
 import { loadConfig } from "./config.ts";
 import { headSha, repoRoot, writeLastGreen } from "./git.ts";
 import { buildPlan } from "./plan.ts";
+import type { OutputMode } from "./report.ts";
 
 const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
 
@@ -15,16 +16,22 @@ Usage: flaregate <command> [options]
 
 Commands:
   init [--no-install] [--reformat] [--yes]   Set up scripts, hooks, biome, docs in this repo
-  check [--base <ref>] [--json]              Lint, typecheck and test only the infected files
+  check [--base <ref>]                       Lint, typecheck and test only the infected files
   ship                                       Full gate: ci lint, tsc, all tests, dry-run deploy
   verify [sha] [--repo o/r] [--timeout s]    Wait for the Workers Builds verdict via gh
   plan [--base <ref>]                        Print the infected-file plan as JSON
   mark-green                                 Record HEAD as the last green commit
   hook <stop|post-edit>                      Claude Code hook entry points (JSON on stdin)
 
+Output (check, ship, verify):
+  (default)        One line on pass; on fail only the failing steps, de-noised,
+                   duplicates collapsed (xN), capped at 40 lines
+  --json           Machine-readable summary: per step { name, ok, skipped, ms, errors[] }
+  -v, --verbose    Full raw tool output
+
 Options:
   -h, --help       Show help
-  -v, --version    Show version
+  -V, --version    Show version
 `;
 
 interface Parsed {
@@ -45,7 +52,8 @@ function parseArgs(argv: string[]): Parsed {
       else if (VALUE_FLAGS.has(k)) flags.set(k, argv[++i] ?? "");
       else flags.set(k, true);
     } else if (a === "-h") flags.set("help", true);
-    else if (a === "-v") flags.set("version", true);
+    else if (a === "-v") flags.set("verbose", true);
+    else if (a === "-V") flags.set("version", true);
     else positional.push(a);
   }
   return { positional, flags };
@@ -80,14 +88,22 @@ async function main(): Promise<number> {
     console.log(HELP);
     return cmd || flags.has("help") ? 0 : 1;
   }
+  // Hooks must never break a Claude session: honour the kill switch before anything can fail.
+  if (cmd === "hook" && process.env.FLAREGATE_DISABLE === "1") return 0;
   let root: string;
   try {
     root = repoRoot(process.cwd());
   } catch {
+    if (cmd === "hook") return 0; // fail open outside a repo
     console.error("flaregate: not inside a git repository");
     return 1;
   }
   const base = str(flags.get("base"));
+  const mode: OutputMode = flags.has("json")
+    ? "json"
+    : flags.has("verbose")
+      ? "verbose"
+      : "compact";
   const baseOpt = base ? { base } : {};
   switch (cmd) {
     case "init":
@@ -97,9 +113,9 @@ async function main(): Promise<number> {
         yes: flags.has("yes"),
       });
     case "check":
-      return checkCommand(root, { ...baseOpt, json: flags.has("json") });
+      return checkCommand(root, { ...baseOpt, mode });
     case "ship":
-      return shipCommand(root, baseOpt);
+      return shipCommand(root, { ...baseOpt, mode });
     case "verify": {
       const repo = str(flags.get("repo"));
       const sha = rest[0];
@@ -108,6 +124,7 @@ async function main(): Promise<number> {
         ...(sha ? { sha } : {}),
         ...(repo ? { repo } : {}),
         timeout: Number.isFinite(timeout) ? timeout : 1200,
+        mode,
       });
     }
     case "plan": {
