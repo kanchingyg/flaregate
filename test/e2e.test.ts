@@ -137,7 +137,7 @@ export default defineConfig({
 
 describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
   beforeAll(() => {
-    expect(existsSync(CLI)).toBe(true); // run `bun run build` first
+    expect(existsSync(CLI)).toBe(true); // run `bun run dist` first
     root = mkdtempSync(join(tmpdir(), "flaregate-e2e-"));
     remote = mkdtempSync(join(tmpdir(), "flaregate-e2e-remote-"));
     for (const [p, c] of Object.entries(FIXTURE)) write(root, p, c);

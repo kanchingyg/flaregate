@@ -16,12 +16,12 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "build": "bun build src/cli.ts --target node --outfile dist/cli.js --external oxc-parser --external oxc-resolver",
+    "dist": "bun build src/cli.ts --target node --outfile dist/cli.js --external oxc-parser --external oxc-resolver",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "test": "bun test",
-    "test:e2e": "bun run build && FLAREGATE_E2E=1 bun test test/e2e.test.ts --timeout 600000",
-    "prepublishOnly": "bun run build"
+    "test:e2e": "bun run dist && FLAREGATE_E2E=1 bun test test/e2e.test.ts --timeout 600000",
+    "prepublishOnly": "bun run dist"
   },
   "dependencies": {
     "oxc-parser": "^0.162.0",

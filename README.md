@@ -14,7 +14,7 @@ Flags: `--no-install`, `--ref <sha>` (the flaregate commit to pin; default `main
 
 **Dev only, never in a deploy build.** flaregate is not a dependency of your repo. `init` adds one script, `"flaregate": "npx -y github:kanchingyg/flaregate#<ref>"`, and `check` / `ship` / `verify` and the stop hook call it through `npm run -s flaregate -- …`. So `npm ci` (or `npm ci --omit=dev`) on Workers Builds never fetches, builds or runs flaregate, and nothing of flaregate goes into the Workers Builds build command: `ship` runs locally and in GitHub Actions. `dist/` is committed, so the npx install needs no build step and no `bun`; the first run downloads it (a few seconds), later runs reuse npm's cache (about 0.7 s of npx overhead with a commit SHA). Pin a commit SHA, not a branch: re-run `npm run flaregate -- init --no-install --ref <sha>` to move. Re-running `init` also migrates an older install: it removes the `flaregate` devDependency and `trustedDependencies` entry, re-pins the scripts it wrote and replaces the old `npx --no-install flaregate hook stop` hook. If an older `scripts/ci-gate.mjs` runs flaregate on Workers Builds, delete it and drop it from the build command.
 
-Working on flaregate itself: rebuild with `bun run build` and commit `dist/` together with the `src/` change.
+Working on flaregate itself: rebuild with `bun run dist` and commit `dist/` (the script is not named `build`: npm would then try to build a git install, which breaks a SHA-pinned npx) together with the `src/` change.
 
 **One Worker per repo.** flaregate treats the repo root as the Worker (one wrangler config, `tsconfig.json` and `package.json`). Every command resolves the git root, even when run from a subfolder, so a repo with several Workers is not supported.
 
