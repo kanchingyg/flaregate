@@ -109,7 +109,6 @@ describe("repo scan", () => {
       fullSweep: [],
       affected: [],
       deleted: [],
-      interactions: [],
       cone: [],
       runtimeEdges: [],
       tests: { bun: [], worker: [] },

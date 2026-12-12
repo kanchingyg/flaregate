@@ -1,25 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
-import {
-  type Baseline,
-  type Change,
-  changedFiles,
-  diffHunks,
-  type FileHunks,
-  resolveBaseline,
-  showAt,
-} from "./git.ts";
-import {
-  buildGraph,
-  closure,
-  exportsOverlappingLines,
-  type Graph,
-  lineOf,
-  type ModuleInfo,
-  type ParseCtx,
-  parseModule,
-} from "./graph.ts";
+import { type Baseline, changedFiles, resolveBaseline, showAt } from "./git.ts";
+import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
 
 export interface TestSplit {
@@ -34,7 +17,6 @@ export interface Plan {
   fullSweep: string[];
   affected: string[];
   deleted: string[];
-  interactions: string[];
   cone: string[];
   runtimeEdges: string[];
   tests: TestSplit;
@@ -90,74 +72,6 @@ export function hasWranglerConfig(root: string): boolean {
   return WRANGLER_NAMES.some((n) => existsSync(join(root, n)));
 }
 
-/** True when `lines` contain a line not inside any export span (helpers, imports, top-level code). */
-function touchesOutsideExports(text: string, info: ModuleInfo, lines: number[]): boolean {
-  const covered = new Set<number>();
-  for (const e of info.exports) {
-    const a = lineOf(text, e.start);
-    const b = lineOf(text, Math.max(e.start, e.end - 1));
-    for (let l = a; l <= b; l++) covered.add(l);
-  }
-  const total = text.split("\n").length;
-  return lines.some((l) => l <= total && !covered.has(l));
-}
-
-function touchedNamesFor(
-  ctx: ParseCtx,
-  root: string,
-  base: string,
-  ch: Change,
-  info: ModuleInfo,
-  hunks: FileHunks | undefined,
-): { names: Set<string>; baseInfo: ModuleInfo | null } {
-  const all = (): Set<string> => new Set(["*"]);
-  if (ch.kind === "A" || ch.kind === "U") return { names: all(), baseInfo: null };
-  let newText = "";
-  try {
-    newText = readFileSync(join(root, ch.path), "utf8");
-  } catch {
-    return { names: all(), baseInfo: null };
-  }
-  const baseText = showAt(root, base, ch.from ?? ch.path);
-  const baseInfo = baseText === null ? null : parseModule(ctx, ch.path, baseText);
-  if (!hunks) return { names: new Set(), baseInfo };
-  const names = new Set<string>(exportsOverlappingLines(newText, info, hunks.added));
-  if (touchesOutsideExports(newText, info, hunks.added)) names.add("*");
-  if (baseText !== null && baseInfo) {
-    for (const n of exportsOverlappingLines(baseText, baseInfo, hunks.removed)) names.add(n);
-    if (touchesOutsideExports(baseText, baseInfo, hunks.removed)) names.add("*");
-  } else if (hunks.removed.length) names.add("*");
-  return { names, baseInfo };
-}
-
-/** Importers (and barrel chains) that consume any of the touched names of `file`. */
-function propagate(graph: Graph, file: string, names: Set<string>, out: Set<string>): void {
-  const seen = new Set<string>();
-  const visit = (f: string, ns: Set<string>): void => {
-    const key = `${f}\0${[...ns].sort(cmp).join(",")}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const wantsAll = ns.has("*");
-    for (const imp of graph.reverse.get(f) ?? []) {
-      const mod = graph.modules.get(imp);
-      if (!mod) continue;
-      const ref = mod.imports.find((i) => i.target === f);
-      if (!ref) continue;
-      const consumes = wantsAll || ref.names.includes("*") || ref.names.some((n) => ns.has(n));
-      if (consumes) out.add(imp);
-      // Barrel: does this importer re-export what was touched?
-      const passed = new Set<string>();
-      for (const ex of mod.exports) {
-        if (ex.from !== f) continue;
-        if (ex.star) for (const n of ns) passed.add(n);
-        else if (wantsAll || ns.has(ex.orig ?? ex.name)) passed.add(ex.name);
-      }
-      if (passed.size) visit(imp, passed);
-    }
-  };
-  visit(file, names);
-}
-
 function findDeletedImporters(
   root: string,
   base: string,
@@ -208,7 +122,6 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   const ignore = (p: string): boolean =>
     p.startsWith(".cache/") || p.split("/").includes("node_modules");
   const changes = changedFiles(root, base).filter((c) => !ignore(c.path));
-  const hunks = diffHunks(root, base);
 
   const affected = new Set<string>();
   const deletedSet = new Set<string>();
@@ -233,24 +146,9 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     }
   }
 
-  // Interactions (line-level).
-  const interactions = new Set<string>(affected);
-  for (const c of changes) {
-    if (c.kind === "D" || !graph.files.has(c.path)) continue;
-    const info = graph.modules.get(c.path);
-    if (!info) continue;
-    const { names, baseInfo } = touchedNamesFor(ctx, root, base, c, info, hunks.get(c.path));
-    if (names.size) propagate(graph, c.path, names, interactions);
-    const baseTargets = new Set(baseInfo?.imports.map((i) => i.target) ?? []);
-    for (const imp of info.imports) {
-      if (!baseTargets.has(imp.target) && graph.files.has(imp.target)) interactions.add(imp.target);
-    }
-  }
-
   // Deleted-file importers.
   const deleted = sorted(deletedSet);
   const deletedImporters = findDeletedImporters(root, base, graph, deleted);
-  for (const f of deletedImporters) interactions.add(f);
 
   // Reverse-only cone.
   const seeds = [...affected].filter((p) => graph.reverse.has(p));
@@ -336,9 +234,8 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     ].find((f) => graph.files.has(f));
     if (mainFile) {
       const mainClosure = fwdClosure(mainFile);
-      const routeGlobs = config.routeRegistry.map(globToRegExp);
       const hit =
-        [...affected].some((p) => mainClosure.has(p) || matchesAny(p, routeGlobs)) ||
+        [...affected].some((p) => mainClosure.has(p)) ||
         (deletedImporters.size > 0 && [...deletedImporters].some((p) => mainClosure.has(p)));
       if (hit) {
         const entryTests = allTestFiles.filter((t) => anyMod(t, (m) => m.usesWorkerEntry));
@@ -364,7 +261,6 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     fullSweep,
     affected: sorted(affected),
     deleted,
-    interactions: sorted(interactions),
     cone: sorted(cone),
     runtimeEdges,
     tests: {

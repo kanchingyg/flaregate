@@ -81,40 +81,6 @@ describe("resolution", () => {
   });
 });
 
-describe("interactions", () => {
-  const files = {
-    "tsconfig.json": TSCONFIG,
-    "src/x.ts": "export function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n",
-    "src/index.ts": 'export { a, b } from "./x.ts";\n',
-    "src/useA.ts": 'import { a } from "./index.ts";\nexport const ua = a();\n',
-    "src/useB.ts": 'import { b } from "./index.ts";\nexport const ub = b();\n',
-  };
-
-  test("barrel re-export: importer of a, not importer of b", () => {
-    const root = mkRepo(files);
-    write(
-      root,
-      "src/x.ts",
-      "export function a() {\n  return 99;\n}\nexport function b() {\n  return 2;\n}\n",
-    );
-    const p = plan(root);
-    expect(p.interactions).toContain("src/useA.ts");
-    expect(p.interactions).not.toContain("src/useB.ts");
-  });
-
-  test("star barrels propagate the touched name", () => {
-    const root = mkRepo({ ...files, "src/index.ts": 'export * from "./x.ts";\n' });
-    write(
-      root,
-      "src/x.ts",
-      "export function a() {\n  return 99;\n}\nexport function b() {\n  return 2;\n}\n",
-    );
-    const p = plan(root);
-    expect(p.interactions).toContain("src/useA.ts");
-    expect(p.interactions).not.toContain("src/useB.ts");
-  });
-});
-
 describe("deleted files", () => {
   test("a deleted file infects its old importer and its test", () => {
     const root = mkRepo(base());

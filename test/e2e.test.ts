@@ -250,7 +250,7 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     expect(r.stdout).toContain("dry-run ✓");
     const green = readFileSync(join(root, ".git/flaregate/last-green"), "utf8").trim();
     expect(green).toBe(git("rev-parse", "HEAD").trim());
-    expect(readFileSync(join(root, "DEVLOG.md"), "utf8")).toContain("ship");
+    expect(readFileSync(join(root, ".cache/flaregate/devlog.md"), "utf8")).toContain("ship");
   }, 300_000);
 
   test("hooks run on this platform: git pre-push (Git's sh) and Claude hooks (platform shell)", () => {

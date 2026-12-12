@@ -10,7 +10,6 @@ const plan: Plan = {
   fullSweep: [],
   affected: ["src/a.ts"],
   deleted: [],
-  interactions: ["src/a.ts"],
   cone: ["src/a.ts", "src/a.test.ts"],
   runtimeEdges: [],
   tests: { bun: ["src/a.test.ts"], worker: [] },

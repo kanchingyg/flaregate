@@ -86,47 +86,6 @@ export function changedFiles(root: string, base: string): Change[] {
   return out;
 }
 
-export interface FileHunks {
-  /** 1-based new-side line numbers that were added/changed. */
-  added: number[];
-  /** 1-based old-side line numbers that were removed/changed. */
-  removed: number[];
-}
-
-/** Line-level hunks baseline → working tree, keyed by new path. */
-export function diffHunks(root: string, base: string): Map<string, FileHunks> {
-  const text = sh(
-    "git",
-    ["-c", "core.quotepath=false", "diff", "-U0", "--no-color", "-M", base],
-    root,
-  );
-  // Deleted files have no new side (handled as `deleted` by the planner); untracked files
-  // aren't in git diff (the planner treats every export of a new file as touched).
-  const map = new Map<string, FileHunks>();
-  let cur: FileHunks | null = null;
-  for (const line of text.split("\n")) {
-    if (line.startsWith("+++ ")) {
-      // Git still C-quotes paths with tabs, quotes or backslashes: "b/odd\tname.ts".
-      const p = line
-        .slice(4)
-        .trim()
-        .replace(/^"(.*)"$/, "$1");
-      if (p === "/dev/null") cur = null;
-      else {
-        cur = { added: [], removed: [] };
-        map.set(toPosix(p.replace(/^b\//, "")), cur);
-      }
-    } else if (line.startsWith("@@") && cur) {
-      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (!m) continue;
-      const [os, oc, ns, nc] = [Number(m[1]), Number(m[2] ?? 1), Number(m[3]), Number(m[4] ?? 1)];
-      for (let k = 0; k < oc; k++) cur.removed.push(os + k);
-      for (let k = 0; k < nc; k++) cur.added.push(ns + k);
-    }
-  }
-  return map;
-}
-
 export function showAt(root: string, sha: string, path: string): string | null {
   return trySh("git", ["show", `${sha}:${path}`], root);
 }

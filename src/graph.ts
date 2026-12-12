@@ -15,13 +15,6 @@ export interface ImportRef {
 export interface ExportRef {
   /** Exported name ('default' for default exports, '*' for `export * from`). */
   name: string;
-  start: number;
-  end: number;
-  /** Resolved re-export source, repo-relative. */
-  from?: string;
-  /** Original name in the source module for `export { orig as name } from`. */
-  orig?: string;
-  star?: boolean;
 }
 
 export interface ModuleInfo {
@@ -83,24 +76,6 @@ export function lineOf(text: string, offset: number): number {
   const end = Math.min(offset, text.length);
   for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) line++;
   return line;
-}
-
-/** Exported names whose span overlaps any of `lines` (1-based). */
-export function exportsOverlappingLines(text: string, info: ModuleInfo, lines: number[]): string[] {
-  if (lines.length === 0) return [];
-  const wanted = new Set(lines);
-  const hit = new Set<string>();
-  for (const e of info.exports) {
-    const a = lineOf(text, e.start);
-    const b = lineOf(text, Math.max(e.start, e.end - 1));
-    for (let l = a; l <= b; l++) {
-      if (wanted.has(l)) {
-        hit.add(e.name);
-        break;
-      }
-    }
-  }
-  return [...hit];
 }
 
 const REQUIRE_RE = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -190,31 +165,10 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
       const name = expKind === "Default" ? "default" : (en.exportName.name ?? "*");
       if (en.moduleRequest) {
         const from = resolve(en.moduleRequest.value);
-        if (impKind === "AllButDefault") {
-          info.exports.push({
-            name: "*",
-            start: en.start,
-            end: en.end,
-            star: true,
-            ...(from ? { from } : {}),
-          });
-          if (from) addImport(from, ["*"]);
-        } else if (impKind === "All") {
-          info.exports.push({ name, start: en.start, end: en.end, ...(from ? { from } : {}) });
-          if (from) addImport(from, ["*"]);
-        } else {
-          const orig = en.importName.name ?? name;
-          info.exports.push({
-            name,
-            start: en.start,
-            end: en.end,
-            orig,
-            ...(from ? { from } : {}),
-          });
-          if (from) addImport(from, [orig]);
-        }
+        info.exports.push({ name: impKind === "AllButDefault" ? "*" : name });
+        if (from) addImport(from, impKind === "Name" ? [en.importName.name ?? name] : ["*"]);
       } else if (expKind !== "None") {
-        info.exports.push({ name, start: en.start, end: en.end });
+        info.exports.push({ name });
       }
     }
   }
