@@ -7,6 +7,7 @@ import {
   eslintCheck,
   typecheck,
   typecheckWorkspaces,
+  vitestListFailed,
   vitestProjects,
   workerTests,
 } from "../runner.ts";
@@ -46,9 +47,14 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
           ),
         })
       : typecheck(root),
-    ...(plan.projects
-      ? [vitestProjects(root, plan.tests.worker, plan.projects)]
-      : [bunTests(root, plan.tests.bun, plan.allTests.bun), workerTests(root, plan.tests.worker)]),
+    ...(plan.runner === "vitest" && !plan.projects
+      ? [Promise.resolve(vitestListFailed())]
+      : plan.projects
+        ? [vitestProjects(root, plan.tests.worker, plan.projects)]
+        : [
+            bunTests(root, plan.tests.bun, plan.allTests.bun),
+            workerTests(root, plan.tests.worker),
+          ]),
   ]);
   const results = [lint, ...rest];
   const ms = performance.now() - start;

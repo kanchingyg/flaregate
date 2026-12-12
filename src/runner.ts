@@ -240,6 +240,14 @@ async function tscProjects(root: string, projects: string[]): Promise<StepResult
   };
 }
 
+/** The repo runs its tests through vitest, but `vitest list` failed: never fall back to `bun test`. */
+export const vitestListFailed = (): StepResult => ({
+  name: "vitest",
+  ok: false,
+  ms: 0,
+  output: "vitest list failed: run `npx vitest list` to see why (tests were not run)",
+});
+
 /** Runs the given test files under the repo's own vitest config, one run per project. */
 export async function vitestProjects(
   root: string,

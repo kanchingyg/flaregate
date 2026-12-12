@@ -4,6 +4,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -459,19 +460,32 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
   // 6. GitHub workflow: `ship` runs in GitHub Actions, never inside the Workers Builds deploy.
   {
     const wf = join(root, ".github", "workflows", "flaregate.yml");
+    const wfDir = join(root, ".github", "workflows");
+    const others = existsSync(wfDir)
+      ? readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f) && f !== "flaregate.yml")
+      : [];
     const install: Record<PackageManager, string> = {
       bun: "bun install --frozen-lockfile",
       pnpm: "npx -y pnpm install --frozen-lockfile",
       yarn: "yarn install --frozen-lockfile",
       npm: "npm ci",
     };
-    const r = writeSafe(
-      wf,
-      readTemplate("flaregate.yml")
-        .replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`)
-        .replace("run: npm run ship", `run: npm run ${gateNames.ship}`),
-    );
-    add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
+    if (!existsSync(wf) && others.length > 0)
+      // The repo already has CI (with its own setup: secrets, toolchains): don't add a second,
+      // likely broken, full run next to it.
+      add(
+        "note",
+        `.github/workflows/flaregate.yml not written (CI exists: ${others.join(", ")}). Run \`npm run ${gateNames.ship}\` locally, or add it as a step there.`,
+      );
+    else {
+      const r = writeSafe(
+        wf,
+        readTemplate("flaregate.yml")
+          .replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`)
+          .replace("run: npm run ship", `run: npm run ${gateNames.ship}`),
+      );
+      add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
+    }
     const gate = join(root, "scripts", "ci-gate.mjs");
     if (existsSync(gate) && readFileSync(gate, "utf8").includes("flaregate"))
       add(

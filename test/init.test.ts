@@ -267,6 +267,9 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     const wf = readFileSync(join(root, ".github/workflows/flaregate.yml"), "utf8");
     expect(wf).toContain("run: bun install --frozen-lockfile");
     expect(wf).not.toContain("npm ci");
+    const withCi = mkRepo({ "package.json": "{}\n", ".github/workflows/ci.yml": "on: push\n" });
+    runInit(withCi, { install: false });
+    expect(existsSync(join(withCi, ".github/workflows/flaregate.yml"))).toBe(false);
     expect(items.some((i) => i.text.includes(".claude/settings.json is gitignored"))).toBe(true);
     const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
     expect(agents).toContain("`npm run fg:check`");

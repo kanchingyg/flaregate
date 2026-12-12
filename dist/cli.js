@@ -564,7 +564,7 @@ function detectTestRunner(root, config) {
   if (config.testRunner !== "auto")
     return config.testRunner;
   const scripts = Object.entries(readPkg(root).scripts ?? {}).filter(([k]) => /^test/.test(k));
-  const cmds = scripts.map(([, v]) => v);
+  const cmds = scripts.map(([, v]) => v).filter((c) => c !== "vitest run .worker.");
   if (cmds.some((c) => /\bbun\s+test\b/.test(c)))
     return "split";
   return cmds.some((c) => /\bvitest\b/.test(c)) ? "vitest" : "split";
@@ -823,6 +823,9 @@ function buildPlan(opts) {
       const all = Object.keys(projects);
       allTests = { bun: [], worker: all };
       tests = { bun: [], worker: mode === "full" ? all : all.filter((t) => infected.has(t)) };
+    } else {
+      tests = { bun: [], worker: [] };
+      allTests = { bun: [], worker: [] };
     }
   }
   const wsDirs = workspaceDirs(root);
@@ -1180,6 +1183,12 @@ async function tscProjects(root, projects) {
 `)
   };
 }
+var vitestListFailed = () => ({
+  name: "vitest",
+  ok: false,
+  ms: 0,
+  output: "vitest list failed: run `npx vitest list` to see why (tests were not run)"
+});
 async function vitestProjects(root, files, projects) {
   const list = files === "all" ? Object.keys(projects) : files;
   if (list.length === 0)
@@ -1250,7 +1259,10 @@ async function runCheck(root, opts) {
     plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.affected, {
       includeRoot: plan.affected.some((f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`)))
     }) : typecheck(root),
-    ...plan.projects ? [vitestProjects(root, plan.tests.worker, plan.projects)] : [bunTests(root, plan.tests.bun, plan.allTests.bun), workerTests(root, plan.tests.worker)]
+    ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, plan.tests.worker, plan.projects)] : [
+      bunTests(root, plan.tests.bun, plan.allTests.bun),
+      workerTests(root, plan.tests.worker)
+    ]
   ]);
   const results = [lint, ...rest];
   const ms = performance.now() - start;
@@ -1337,6 +1349,7 @@ import {
   copyFileSync,
   existsSync as existsSync8,
   mkdirSync as mkdirSync4,
+  readdirSync as readdirSync2,
   readFileSync as readFileSync9,
   writeFileSync as writeFileSync4
 } from "node:fs";
@@ -1666,14 +1679,20 @@ function runInit(root, opts) {
   }
   {
     const wf = join9(root, ".github", "workflows", "flaregate.yml");
+    const wfDir = join9(root, ".github", "workflows");
+    const others = existsSync8(wfDir) ? readdirSync2(wfDir).filter((f) => /\.ya?ml$/.test(f) && f !== "flaregate.yml") : [];
     const install = {
       bun: "bun install --frozen-lockfile",
       pnpm: "npx -y pnpm install --frozen-lockfile",
       yarn: "yarn install --frozen-lockfile",
       npm: "npm ci"
     };
-    const r = writeSafe(wf, readTemplate("flaregate.yml").replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`).replace("run: npm run ship", `run: npm run ${gateNames.ship}`));
-    add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
+    if (!existsSync8(wf) && others.length > 0)
+      add("note", `.github/workflows/flaregate.yml not written (CI exists: ${others.join(", ")}). Run \`npm run ${gateNames.ship}\` locally, or add it as a step there.`);
+    else {
+      const r = writeSafe(wf, readTemplate("flaregate.yml").replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`).replace("run: npm run ship", `run: npm run ${gateNames.ship}`));
+      add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
+    }
     const gate = join9(root, "scripts", "ci-gate.mjs");
     if (existsSync8(gate) && readFileSync9(gate, "utf8").includes("flaregate"))
       add("note", "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (ship now runs in GitHub Actions)");
@@ -1934,7 +1953,7 @@ async function shipCommand(root, opts = {}) {
   const parallel = await Promise.all([
     linter === "eslint" ? eslintCheck(root, "all") : linter === "biome" ? biomeCi(root) : Promise.resolve(skipped("lint", "lint: none")),
     plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.all, { includeRoot: true }) : typecheck(root),
-    ...plan.projects ? [vitestProjects(root, "all", plan.projects)] : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)],
+    ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, "all", plan.projects)] : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)],
     wranglerDoctor(root),
     exportsShadow(root)
   ]);

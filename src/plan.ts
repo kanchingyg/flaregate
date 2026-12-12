@@ -291,6 +291,10 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       const all = Object.keys(projects);
       allTests = { bun: [], worker: all };
       tests = { bun: [], worker: mode === "full" ? all : all.filter((t) => infected.has(t)) };
+    } else {
+      // Never fall back to `bun test` for a vitest repo: check/ship report the failed listing.
+      tests = { bun: [], worker: [] };
+      allTests = { bun: [], worker: [] };
     }
   }
   const wsDirs = workspaceDirs(root);

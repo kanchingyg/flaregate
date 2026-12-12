@@ -83,7 +83,8 @@ export function detectLinter(root: string, config: FlaregateConfig): "biome" | "
 export function detectTestRunner(root: string, config: FlaregateConfig): "split" | "vitest" {
   if (config.testRunner !== "auto") return config.testRunner;
   const scripts = Object.entries(readPkg(root).scripts ?? {}).filter(([k]) => /^test/.test(k));
-  const cmds = scripts.map(([, v]) => v);
+  // flaregate's own `test:worker` helper (split mode) must not flip the detection.
+  const cmds = scripts.map(([, v]) => v).filter((c) => c !== "vitest run .worker.");
   if (cmds.some((c) => /\bbun\s+test\b/.test(c))) return "split";
   return cmds.some((c) => /\bvitest\b/.test(c)) ? "vitest" : "split";
 }

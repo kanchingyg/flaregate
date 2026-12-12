@@ -104,3 +104,20 @@ describe("tool detection", () => {
     expect(r.missing).toBe(true);
   });
 });
+
+describe("vitest runner", () => {
+  test("a failing `vitest list` fails the step instead of falling back to bun test", async () => {
+    const { vitestListFailed } = await import("../src/runner.ts");
+    const r = vitestListFailed();
+    expect(r.ok).toBe(false);
+    expect(r.missing).toBeUndefined();
+    const root = mkRepo({
+      "package.json": JSON.stringify({ scripts: { test: "vitest run" } }),
+      "a.test.ts": "export {};\n",
+    });
+    const p = plan(root);
+    expect(p.runner).toBe("vitest");
+    expect(p.projects).toBeUndefined(); // vitest is not installed here: list fails
+    expect(p.tests.bun).toEqual([]);
+  });
+});

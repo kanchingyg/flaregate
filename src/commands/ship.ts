@@ -10,6 +10,7 @@ import {
   exportsShadow,
   typecheck,
   typecheckWorkspaces,
+  vitestListFailed,
   vitestProjects,
   workerTests,
   wranglerDoctor,
@@ -41,9 +42,11 @@ export async function shipCommand(
     plan.workspaces
       ? typecheckWorkspaces(root, plan.workspaces.all, { includeRoot: true })
       : typecheck(root),
-    ...(plan.projects
-      ? [vitestProjects(root, "all", plan.projects)]
-      : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)]),
+    ...(plan.runner === "vitest" && !plan.projects
+      ? [Promise.resolve(vitestListFailed())]
+      : plan.projects
+        ? [vitestProjects(root, "all", plan.projects)]
+        : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)]),
     wranglerDoctor(root),
     exportsShadow(root),
   ]);
