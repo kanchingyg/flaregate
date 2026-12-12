@@ -165,4 +165,26 @@ describe("distill", () => {
     ]);
     expect(d.errors).toHaveLength(2);
   });
+  test("drops Node ExperimentalWarning and workerd/miniflare info noise, keeps real errors", () => {
+    const d = distill(
+      [
+        "(node:12345) ExperimentalWarning: Type Stripping is an experimental feature",
+        "(Use `node --trace-warnings ...` to show where the warning was created)",
+        "workerd/server/server.c++:1234: info: Inspector is listening",
+        "[vpw:info] Starting isolated runtimes",
+        "[mf:inf] Ready on http://localhost:8787",
+        "[wrangler:inf] Using vars defined in .dev.vars",
+        "workerd/io/worker.c++:99: warning: something suspicious",
+        "[vpw:warn] Deprecated compat date",
+        " FAIL  test/db.worker.test.ts > inserts a row",
+        "src/db.ts:12:5 - error TS2322: Type 'string' is not assignable to type 'number'.",
+      ].join("\n"),
+    );
+    expect(d.lines).toEqual([
+      "workerd/io/worker.c++:99: warning: something suspicious",
+      "[vpw:warn] Deprecated compat date",
+      " FAIL  test/db.worker.test.ts > inserts a row",
+      "src/db.ts:12:5 - error TS2322: Type 'string' is not assignable to type 'number'.",
+    ]);
+  });
 });

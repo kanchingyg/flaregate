@@ -884,6 +884,10 @@ var NOISE = [
   /^\s*at .*node_modules[\\/]/,
   /^\s*at (?:node:|processTicksAndRejections|async Promise\.all)/,
   /^\s*⛅️ wrangler /,
+  /^\s*(?:\(node:\d+\) )?ExperimentalWarning:/,
+  /^\s*\(Use `node --trace-warnings/,
+  /^\s*workerd\/\S*.*\binfo:/i,
+  /^\s*\[(?:vpw|mf|wrangler|miniflare):inf(?:o)?\]/i,
   /^\s*(?:Total Upload|Your Worker has access|--dry-run: exiting now)/i,
   /^\s*Binding\s{2,}Resource/,
   /^\s*[a-z0-9_-]+\.test\.[a-z]+:\s*$/i
