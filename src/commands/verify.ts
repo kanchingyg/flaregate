@@ -13,7 +13,10 @@ interface CheckRun {
 const GOOD = new Set(["success", "neutral", "skipped"]);
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function gh(args: string[], cwd: string): { ok: boolean; out: string; missing: boolean } {
+export type GhResult = { ok: boolean; out: string; missing: boolean };
+export type GhFn = (args: string[], cwd: string) => GhResult;
+
+const ghCli: GhFn = (args, cwd) => {
   const r = spawnSync("gh", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT") {
     return { ok: false, out: "", missing: true };
@@ -23,12 +26,25 @@ function gh(args: string[], cwd: string): { ok: boolean; out: string; missing: b
     out: r.status === 0 ? r.stdout : `${r.stdout}${r.stderr}`,
     missing: false,
   };
-}
+};
 
 export async function verifyCommand(
   root: string,
-  opts: { sha?: string; repo?: string; timeout?: number; interval?: number; mode?: OutputMode },
+  opts: {
+    sha?: string;
+    repo?: string;
+    /** Seconds to wait for a verdict. */
+    timeout?: number;
+    /** Seconds to wait for the build to show up at all before giving up. */
+    grace?: number;
+    /** Milliseconds between polls. */
+    interval?: number;
+    mode?: OutputMode;
+    /** Test seam: replaces the `gh` CLI. */
+    gh?: GhFn;
+  },
 ): Promise<number> {
+  const gh = opts.gh ?? ghCli;
   const probe = gh(["--version"], root);
   if (probe.missing) {
     console.error(
@@ -47,10 +63,7 @@ export async function verifyCommand(
     }
     repo = r.out.trim();
   }
-  const sha =
-    opts.sha ??
-    trySh("git", ["rev-parse", "origin/HEAD"], root)?.trim() ??
-    trySh("git", ["rev-parse", "HEAD"], root)?.trim();
+  const sha = opts.sha ?? trySh("git", ["rev-parse", "HEAD"], root)?.trim();
   if (!sha) {
     console.error("flaregate verify: cannot determine commit sha");
     return 3;
@@ -59,6 +72,8 @@ export async function verifyCommand(
   const timeoutMs = (opts.timeout ?? 1200) * 1000;
   const interval = opts.interval ?? 20_000;
   const deadline = Date.now() + timeoutMs;
+  const graceEnd = Date.now() + (opts.grace ?? 120) * 1000;
+  let failures = 0;
   const printed = new Map<string, string>();
   const mode = opts.mode ?? "compact";
   const start = Date.now();
@@ -102,7 +117,14 @@ export async function verifyCommand(
 
   for (;;) {
     const r = gh(["api", `repos/${repo}/commits/${sha}/check-runs?per_page=100`], root);
-    if (r.ok) {
+    if (!r.ok) {
+      // A gh error (auth, 404, rate limit) is not "no build yet": say so, and stop if it persists.
+      if (++failures >= 3) {
+        console.error(`flaregate verify: gh api failed ${failures} times:\n${r.out.trim()}`);
+        return 3;
+      }
+    } else {
+      failures = 0;
       let runs: CheckRun[] = [];
       try {
         runs = (JSON.parse(r.out) as { check_runs?: CheckRun[] }).check_runs ?? [];
@@ -128,6 +150,13 @@ export async function verifyCommand(
       if (cf.length > 0 && cf.every((c) => c.status === "completed")) {
         return finish(0, "BUILD OK");
       }
+    }
+    if (last.length === 0 && Date.now() + interval > graceEnd) {
+      console.error(
+        `flaregate verify: no Workers Builds check run appeared for ${short}. ` +
+          "Is the Cloudflare GitHub app connected to this repo, and was the commit pushed?",
+      );
+      return finish(2, "NO BUILD");
     }
     if (Date.now() + interval > deadline) {
       return finish(2, "BUILD TIMEOUT");

@@ -18,7 +18,8 @@ Commands:
   init [--no-install]                        Set up scripts, hook, biome, docs in this repo
   check [--base <ref>]                       Lint, typecheck and test only the infected files
   ship                                       Full gate: ci lint, tsc, all tests, dry-run deploy
-  verify [sha] [--repo o/r] [--timeout s]    Wait for the Workers Builds verdict via gh
+  verify [sha] [--repo o/r] [--timeout s] [--grace s]
+                                             Wait for the Workers Builds verdict via gh
   plan [--base <ref>]                        Print the infected-file plan as JSON
   mark-green                                 Record HEAD as the last green commit
   hook stop                                  Claude Code stop hook (JSON on stdin)
@@ -39,7 +40,7 @@ interface Parsed {
   flags: Map<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["base", "repo", "timeout"]);
+const VALUE_FLAGS = new Set(["base", "repo", "timeout", "grace"]);
 
 function parseArgs(argv: string[]): Parsed {
   const positional: string[] = [];
@@ -116,10 +117,12 @@ async function main(): Promise<number> {
       const repo = str(flags.get("repo"));
       const sha = rest[0];
       const timeout = Number(str(flags.get("timeout")) ?? 1200);
+      const grace = Number(str(flags.get("grace")) ?? 120);
       return verifyCommand(root, {
         ...(sha ? { sha } : {}),
         ...(repo ? { repo } : {}),
         timeout: Number.isFinite(timeout) ? timeout : 1200,
+        grace: Number.isFinite(grace) ? grace : 120,
         mode,
       });
     }
