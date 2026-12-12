@@ -6,14 +6,18 @@ import { emit, type OutputMode } from "../report.ts";
 import {
   biomeCi,
   bunTests,
+  eslintCheck,
   exportsShadow,
   typecheck,
+  typecheckWorkspaces,
+  vitestProjects,
   workerTests,
   wranglerDoctor,
   wranglerDryRun,
 } from "../runner.ts";
 import { securityStep } from "../security.ts";
-import type { StepResult } from "../util.ts";
+import { type StepResult, skipped } from "../util.ts";
+import { detectLinter } from "../workspace.ts";
 
 export async function shipCommand(
   root: string,
@@ -27,11 +31,19 @@ export async function shipCommand(
     config,
     ...(opts.base ? { base: opts.base } : {}),
   });
+  const linter = detectLinter(root, config);
   const parallel = await Promise.all([
-    biomeCi(root),
-    typecheck(root),
-    bunTests(root, "all", plan.allTests.bun),
-    workerTests(root, plan.allTests.worker),
+    linter === "eslint"
+      ? eslintCheck(root, "all")
+      : linter === "biome"
+        ? biomeCi(root)
+        : Promise.resolve(skipped("lint", "lint: none")),
+    plan.workspaces
+      ? typecheckWorkspaces(root, plan.workspaces.all, { includeRoot: true })
+      : typecheck(root),
+    ...(plan.projects
+      ? [vitestProjects(root, "all", plan.projects)]
+      : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)]),
     wranglerDoctor(root),
     exportsShadow(root),
   ]);

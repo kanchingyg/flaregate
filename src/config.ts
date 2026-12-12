@@ -22,6 +22,14 @@ export interface FlaregateConfig {
   fullSweepThreshold: number;
   /** Static security checks in `ship`: "warn" (default, never blocks), true/"error" (blocks), false (off). */
   security: boolean | "warn" | "error";
+  /** Linter: "auto" (ESLint if the repo has an ESLint config, else Biome), "biome", "eslint", "none". */
+  lint: "auto" | "biome" | "eslint" | "none";
+  /**
+   * Test runner: "auto" (vitest when the repo's test scripts use vitest and none use `bun test`),
+   * "split" (pure tests under Bun, Worker tests under vitest) or "vitest" (every test under the
+   * repo's own vitest config, grouped by project).
+   */
+  testRunner: "auto" | "split" | "vitest";
 }
 
 export const DEFAULT_CONFIG: FlaregateConfig = {
@@ -42,6 +50,8 @@ export const DEFAULT_CONFIG: FlaregateConfig = {
   migrations: ["migrations/**/*.sql", "**/migrations/**/*.sql"],
   fullSweepThreshold: 200,
   security: "warn",
+  lint: "auto",
+  testRunner: "auto",
 };
 
 export const PLAN_PATH = ".cache/affected/plan.json";

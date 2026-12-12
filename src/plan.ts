@@ -4,6 +4,7 @@ import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
 import { type Baseline, changedFiles, resolveBaseline } from "./git.ts";
 import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
+import { detectTestRunner, owningWorkspace, vitestList, workspaceDirs } from "./workspace.ts";
 
 export interface TestSplit {
   bun: string[];
@@ -22,6 +23,11 @@ export interface Plan {
   tests: TestSplit;
   allTests: TestSplit;
   lintFiles: string[];
+  /** Test runner in use; for "vitest", `projects` maps each test file to its vitest project. */
+  runner?: "split" | "vitest";
+  projects?: Record<string, string>;
+  /** Workspaces (monorepo) owning a changed file or one in the cone: the ones to typecheck. */
+  workspaces?: { all: string[]; affected: string[] };
 }
 
 export interface BuildPlanOpts {
@@ -259,6 +265,35 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     [...affected].filter((p) => BIOME_EXT.test(p) && existsSync(join(root, p))),
   );
 
+  let tests: TestSplit = {
+    bun: bunAll.filter((t) => chosen.has(t)),
+    worker: workerAll.filter((t) => chosen.has(t) && workerSet.has(t)),
+  };
+  let allTests: TestSplit = { bun: bunAll, worker: workerAll };
+  const runner = detectTestRunner(root, config);
+  let projects: Record<string, string> | undefined;
+  if (runner === "vitest") {
+    // vitest's own config (projects, include/exclude) decides which files are tests and where
+    // they run; the graph only decides which of them are infected.
+    const listed = vitestList(root);
+    if (listed) {
+      projects = Object.fromEntries([...listed].sort(([a], [b]) => cmp(a, b)));
+      const all = Object.keys(projects);
+      allTests = { bun: [], worker: all };
+      tests = { bun: [], worker: mode === "full" ? all : all.filter((t) => infected.has(t)) };
+    }
+  }
+  const wsDirs = workspaceDirs(root);
+  let workspaces: Plan["workspaces"];
+  if (wsDirs.length) {
+    const hit = new Set<string>();
+    for (const f of [...affected, ...cone, ...deleted]) {
+      const w = owningWorkspace(wsDirs, f);
+      if (w) hit.add(w);
+    }
+    workspaces = { all: wsDirs, affected: mode === "full" ? wsDirs : sorted(hit) };
+  }
+
   const plan: Plan = {
     generatedAt: new Date().toISOString(),
     baseline,
@@ -268,12 +303,12 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     deleted,
     cone: sorted(cone),
     runtimeEdges,
-    tests: {
-      bun: bunAll.filter((t) => chosen.has(t)),
-      worker: workerAll.filter((t) => chosen.has(t) && workerSet.has(t)),
-    },
-    allTests: { bun: bunAll, worker: workerAll },
+    tests,
+    allTests,
     lintFiles,
+    runner,
+    ...(projects ? { projects } : {}),
+    ...(workspaces ? { workspaces } : {}),
   };
   if (opts.write !== false) {
     const out = join(root, PLAN_PATH);

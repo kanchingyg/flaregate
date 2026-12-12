@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
+import { dirname, join, posix } from "node:path";
 import { hasWranglerConfig } from "./plan.ts";
-import { resolveBin, run, type StepResult, skipped } from "./util.ts";
+import { parseJsonc, resolveBin, run, type StepResult, skipped, toPosix } from "./util.ts";
 
 /** A required tool is not installed: fails the command, but is not a real check failure. */
 const fail = (name: string, output: string): StepResult => ({
@@ -75,14 +77,37 @@ export function biomeCi(root: string): Promise<StepResult> {
   return run("lint", node, [bin, "ci", "."], { cwd: root });
 }
 
+/**
+ * The tsconfig files `tsc --noEmit` must check for the root project. A solution-style root
+ * (`"files": []` plus `references`) checks nothing by itself, so its references are checked instead.
+ */
+export function rootTsProjects(root: string): string[] {
+  const file = join(root, "tsconfig.json");
+  if (!existsSync(file)) return [];
+  let cfg: { files?: unknown[]; include?: unknown[]; references?: { path?: string }[] };
+  try {
+    cfg = parseJsonc(readFileSync(file, "utf8"));
+  } catch {
+    return ["tsconfig.json"];
+  }
+  const empty =
+    (Array.isArray(cfg.files) && cfg.files.length === 0 && !cfg.include) ||
+    (Array.isArray(cfg.include) && cfg.include.length === 0 && !cfg.files?.length);
+  if (!empty || !cfg.references?.length) return ["tsconfig.json"];
+  const out: string[] = [];
+  for (const r of cfg.references) {
+    if (!r.path) continue;
+    const rel = posix.normalize(toPosix(r.path).replace(/^\.\//, ""));
+    out.push(rel.endsWith(".json") ? rel : posix.join(rel, "tsconfig.json"));
+  }
+  return out.filter((p) => existsSync(join(root, p)));
+}
+
 export function typecheck(root: string): Promise<StepResult> {
   if (!existsSync(join(root, "tsconfig.json"))) {
     return Promise.resolve(skipped("tsc", "no tsconfig.json"));
   }
-  const bin = resolveBin(root, "typescript", "tsc");
-  if (!bin)
-    return Promise.resolve(fail("tsc", "typescript is not installed (run: flaregate init)"));
-  return run("tsc", node, [bin, "--noEmit"], { cwd: root });
+  return tscProjects(root, rootTsProjects(root));
 }
 
 export function bunTests(
@@ -145,4 +170,147 @@ export function wranglerDryRun(root: string): Promise<StepResult> {
       cwd: root,
     },
   );
+}
+
+const ESLINT_EXT = /\.(?:[cm]?[jt]sx?)$/;
+
+/** ESLint on the given files (`"all"`: the whole repo). Read-only: never `--fix`. */
+export function eslintCheck(root: string, files: string[] | "all"): Promise<StepResult> {
+  const list = files === "all" ? ["."] : files.filter((f) => ESLINT_EXT.test(f));
+  if (list.length === 0) return Promise.resolve(skipped("lint", "no files to lint"));
+  const bin = resolveBin(root, "eslint", "eslint");
+  if (!bin) return Promise.resolve(fail("lint", "eslint is not installed"));
+  // ESLint 9 warns (and with --max-warnings fails) on explicitly passed ignored files.
+  return runFiles("lint", node, [bin, "--no-warn-ignored"], list, root);
+}
+
+/** Typechecks each workspace with a tsconfig.json (plus the root project when asked). */
+export function typecheckWorkspaces(
+  root: string,
+  dirs: string[],
+  opts: { includeRoot: boolean },
+): Promise<StepResult> {
+  const targets = dirs
+    .map((d) => posix.join(d, "tsconfig.json"))
+    .filter((p) => existsSync(join(root, p)));
+  if (opts.includeRoot)
+    for (const p of rootTsProjects(root)) if (!targets.includes(p)) targets.unshift(p);
+  return tscProjects(root, targets);
+}
+
+/** `tsc --noEmit -p <tsconfig>` for each project, a few at a time, with repo-relative paths. */
+async function tscProjects(root: string, projects: string[]): Promise<StepResult> {
+  if (projects.length === 0) return skipped("tsc", "no affected project with a tsconfig.json");
+  const bin = resolveTsc(root, root);
+  if (!bin) return fail("tsc", "typescript is not installed (run: flaregate init)");
+  const start = performance.now();
+  const results: StepResult[] = [];
+  const queue = [...projects];
+  const width = Math.max(1, Math.min(availableParallelism() - 1, 6));
+  await Promise.all(
+    Array.from({ length: width }, async () => {
+      for (let p = queue.shift(); p !== undefined; p = queue.shift()) {
+        const dir = posix.dirname(p);
+        const cwd = join(root, dir);
+        const wsBin = resolveTsc(cwd, root) ?? bin;
+        const r = await run(
+          "tsc",
+          node,
+          [wsBin, "--noEmit", "--pretty", "false", "-p", posix.basename(p)],
+          { cwd },
+        );
+        // tsc prints paths relative to its cwd: prefix them so they are repo-relative.
+        const output =
+          dir === "." ? r.output : r.output.replace(/^(?=\S[^\n]*\(\d+,\d+\): )/gm, `${dir}/`);
+        results.push({ ...r, output });
+      }
+    }),
+  );
+  return {
+    name: "tsc",
+    ok: results.every((r) => r.ok),
+    ms: performance.now() - start,
+    output: results
+      .filter((r) => !r.ok)
+      .map((r) => r.output)
+      .join("\n"),
+  };
+}
+
+/** Runs the given test files under the repo's own vitest config, one run per project. */
+export async function vitestProjects(
+  root: string,
+  files: string[] | "all",
+  projects: Record<string, string>,
+): Promise<StepResult> {
+  const list = files === "all" ? Object.keys(projects) : files;
+  if (list.length === 0) return skipped("vitest", "no tests");
+  const bin = resolveBin(root, "vitest", "vitest");
+  if (!bin) return fail("vitest", "vitest is not installed");
+  const byProject = new Map<string, string[]>();
+  for (const f of list) {
+    const p = projects[f] ?? "";
+    byProject.set(p, [...(byProject.get(p) ?? []), f]);
+  }
+  const results: StepResult[] = [];
+  // Sequential: Workers pools of different projects can't share one process safely.
+  for (const [p, fs] of byProject) {
+    const args = [bin, "run", ...(p ? ["--project", p] : [])];
+    // A whole project runs without file filters; otherwise absolute paths so a project with
+    // its own `root` still matches them.
+    const all = files === "all";
+    results.push(
+      all
+        ? await run("vitest", node, args, { cwd: root })
+        : await runFiles(
+            "vitest",
+            node,
+            args,
+            fs.map((f) => join(root, f)),
+            root,
+          ),
+    );
+  }
+  return {
+    name: "vitest",
+    ok: results.every((r) => r.ok),
+    ms: results.reduce((t, r) => t + r.ms, 0),
+    output: results.map((r) => r.output).join("\n"),
+  };
+}
+
+/**
+ * The `tsc` a package script would run from `dir`: the nearest `node_modules/.bin/tsc` link
+ * (which may come from an aliased package such as `@typescript/native`), else the `typescript`
+ * package's own bin.
+ */
+export function resolveTsc(dir: string, root: string): string | null {
+  for (let d = dir; ; d = dirname(d)) {
+    const link = join(d, "node_modules", ".bin", "tsc");
+    if (existsSync(link)) {
+      try {
+        const real = realpathSync(link);
+        if (!real.endsWith(".cmd") && !readFileSync(real, "utf8").startsWith("#!/bin/sh"))
+          return real;
+      } catch {
+        /* fall through */
+      }
+    }
+    if (d === root || dirname(d) === d) break;
+  }
+  const meta = resolveBin(dir, "typescript", "tsc");
+  if (meta) return meta;
+  // An alias such as `"typescript": "npm:@typescript/typescript6"` names its bin differently.
+  return resolveAnyBin(dir, "typescript");
+}
+
+function resolveAnyBin(dir: string, pkg: string): string | null {
+  try {
+    const pj = createRequire(join(dir, "package.json")).resolve(`${pkg}/package.json`);
+    const meta = JSON.parse(readFileSync(pj, "utf8")) as { bin?: string | Record<string, string> };
+    const rel = typeof meta.bin === "string" ? meta.bin : Object.values(meta.bin ?? {})[0];
+    return rel ? join(dirname(pj), rel) : null;
+  } catch {
+    return null;
+  }
 }
