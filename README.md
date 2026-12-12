@@ -16,7 +16,7 @@ Flags: `--no-install`, `--ref <sha>` (the flaregate commit to pin; default `main
 
 Working on flaregate itself: rebuild with `bun run dist` and commit `dist/` (the script is not named `build`: npm would then try to build a git install, which breaks a SHA-pinned npx) together with the `src/` change.
 
-**One Worker per repo.** flaregate treats the repo root as the Worker (one wrangler config, `tsconfig.json` and `package.json`). Every command resolves the git root, even when run from a subfolder, so a repo with several Workers is not supported.
+**Several Workers.** Every tracked `wrangler.{jsonc,json,toml}` is a Worker (set `wranglerConfigs` to choose them): `ship` dry-runs each one, and each config's `main` (resolved from the config's folder) and D1 bindings feed the runtime edges. Commands still resolve the git root.
 
 ## The three commands
 
@@ -104,7 +104,7 @@ Optional `flaregate.config.json` (or a `"flaregate"` key in `package.json`). Key
 
 ## Adopting on an existing repo
 
-When `init` creates `biome.json` in a repo that already has code and Biome is installed, it runs `biome check` once and writes a **baseline**: if any file is unformatted it turns the formatter and import sorting off (so `check --write` never rewrites a whole file for a one-line edit), and it turns off every lint rule that already has an error. `ship` then passes on the code as it is, and every other rule (warnings included) still applies to new code. On a 1,200-file repo that had never used Biome this was 896 format and 436 import-order errors plus 13 violated rules. To tighten later, format the repo in one isolated commit (`biome check --write .`), remove `formatter.enabled: false` / `assist.enabled: false`, and re-enable rules one at a time. A repo that already has a `biome.json` is never baselined.
+When `init` creates `biome.json` in a repo that already has code and Biome is installed, it runs `biome check` once and writes a **baseline**: if any file is unformatted it turns the formatter and import sorting off (so `check --write` never rewrites a whole file for a one-line edit), and it turns off every lint rule that already has an error, except in the `correctness`, `suspicious` and `security` groups, which become warnings: likely bugs stay visible in every report but never fail `biome ci`. `ship` then passes on the code as it is, and every other rule (warnings included) still applies to new code. On a 1,200-file repo that had never used Biome this was 896 format and 436 import-order errors plus 13 violated rules. To tighten later, format the repo in one isolated commit (`biome check --write .`), remove `formatter.enabled: false` / `assist.enabled: false`, and re-enable rules one at a time. A repo that already has a `biome.json` is never baselined.
 
 ## Optional tools
 

@@ -2,7 +2,6 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { dirname, join, posix } from "node:path";
-import { hasWranglerConfig } from "./plan.ts";
 import { parseJsonc, resolveBin, run, type StepResult, skipped, toPosix } from "./util.ts";
 
 /** A required tool is not installed: fails the command, but is not a real check failure. */
@@ -157,19 +156,23 @@ export const wranglerDoctor = (root: string): Promise<StepResult> =>
 export const exportsShadow = (root: string): Promise<StepResult> =>
   optionalBin(root, "shadow", "exports-shadow", "exports-shadow", []);
 
-export function wranglerDryRun(root: string): Promise<StepResult> {
-  if (!hasWranglerConfig(root)) return Promise.resolve(skipped("dry-run", "no wrangler config"));
+/** `wrangler deploy --dry-run` for every Worker config, one after another (each bundles). */
+export async function wranglerDryRun(root: string, configs: string[]): Promise<StepResult> {
+  if (configs.length === 0) return skipped("dry-run", "no wrangler config");
   const bin = resolveBin(root, "wrangler", "wrangler");
-  if (!bin)
-    return Promise.resolve(fail("dry-run", "wrangler is not installed (run: flaregate init)"));
-  return run(
-    "dry-run",
-    node,
-    [bin, "deploy", "--dry-run", "--outdir", ".cache/flaregate/dry-run"],
-    {
+  if (!bin) return fail("dry-run", "wrangler is not installed (run: flaregate init)");
+  const start = performance.now();
+  const outs: string[] = [];
+  let ok = true;
+  for (const [i, cfg] of configs.entries()) {
+    const out = `.cache/flaregate/dry-run/${i}`;
+    const r = await run("dry-run", node, [bin, "deploy", "--dry-run", "-c", cfg, "--outdir", out], {
       cwd: root,
-    },
-  );
+    });
+    if (!r.ok) ok = false;
+    outs.push(configs.length > 1 ? `[${cfg}]\n${r.output}` : r.output);
+  }
+  return { name: "dry-run", ok, ms: performance.now() - start, output: outs.join("\n") };
 }
 
 const ESLINT_EXT = /\.(?:[cm]?[jt]sx?)$/;

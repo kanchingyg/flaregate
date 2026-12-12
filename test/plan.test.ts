@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+import { wranglerConfigs } from "../src/plan.ts";
 import { cleanup, commitAll, mkRepo, plan, TSCONFIG, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -154,6 +156,47 @@ describe("full sweep and runtime edges", () => {
     const p = plan(root);
     expect(p.tests.worker).toContain("src/entry.test.ts");
     expect(p.runtimeEdges.join()).toContain("worker-entry");
+  });
+});
+
+describe("several Workers", () => {
+  const twoWorkers = (): Record<string, string> => ({
+    ...base(),
+    "wrangler.jsonc": '{ "name": "a", "main": "src/index.ts" }\n',
+    "workers/crm/wrangler.jsonc":
+      '{ "name": "crm", "main": "../../src/crm.ts", "d1_databases": [{ "binding": "CRM_DB" }] }\n',
+    "migrations/0001.sql": "create table t (id int);\n",
+    "src/index.ts": 'export default { fetch() { return new Response("a"); } };\n',
+    "src/crm.ts": 'export default { fetch() { return new Response("crm"); } };\n',
+    "src/crm.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv.CRM_DB;\n',
+    "src/other.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv.KV;\n',
+    "src/entry.test.ts": 'import { exports } from "cloudflare:workers";\nexports.default.fetch;\n',
+  });
+
+  test("every wrangler config is found, root first", () => {
+    const root = mkRepo(twoWorkers());
+    expect(wranglerConfigs(root, DEFAULT_CONFIG)).toEqual([
+      "wrangler.jsonc",
+      "workers/crm/wrangler.jsonc",
+    ]);
+    expect(
+      wranglerConfigs(root, { ...DEFAULT_CONFIG, wranglerConfigs: ["wrangler.jsonc"] }),
+    ).toEqual(["wrangler.jsonc"]);
+  });
+
+  test("a nested config's main (relative to the config) drives the entry edge", () => {
+    const root = mkRepo(twoWorkers());
+    write(root, "src/crm.ts", 'export default { fetch() { return new Response("crm2"); } };\n');
+    const p = plan(root);
+    expect(p.tests.worker).toContain("src/entry.test.ts");
+  });
+
+  test("a nested config's D1 binding refines the migration edge", () => {
+    const root = mkRepo(twoWorkers());
+    write(root, "migrations/0001.sql", "create table t (id int, n int);\n");
+    const p = plan(root);
+    expect(p.tests.worker).toContain("src/crm.worker.test.ts");
+    expect(p.tests.worker).not.toContain("src/other.worker.test.ts");
   });
 });
 

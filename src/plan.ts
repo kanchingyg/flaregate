@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
-import { type Baseline, changedFiles, resolveBaseline } from "./git.ts";
+import { type Baseline, changedFiles, listFiles, resolveBaseline } from "./git.ts";
 import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
 import { detectTestRunner, owningWorkspace, vitestList, workspaceDirs } from "./workspace.ts";
@@ -51,22 +51,22 @@ interface WranglerInfo {
 
 export const WRANGLER_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 
-function readWrangler(root: string): WranglerInfo | null {
-  const name = WRANGLER_NAMES.find((n) => existsSync(join(root, n)));
-  if (!name) return null;
-  const text = readFileSync(join(root, name), "utf8");
-  if (name.endsWith(".toml")) {
+function readWrangler(root: string, rel: string): WranglerInfo {
+  const text = readFileSync(join(root, rel), "utf8");
+  const dir = posix.dirname(rel);
+  const at = (m: string): string => posix.normalize(posix.join(dir, m));
+  if (rel.endsWith(".toml")) {
     // Only `main` and D1 `binding` are needed; a regex is enough for both.
     const main = /^\s*main\s*=\s*["']([^"']+)["']/m.exec(text)?.[1];
     const bindings = [...text.matchAll(/^\s*binding\s*=\s*["']([^"']+)["']/gm)].map(
       (m) => m[1] as string,
     );
-    return { ...(main ? { main } : {}), bindings };
+    return { ...(main ? { main: at(main) } : {}), bindings };
   }
   try {
     const cfg = parseJsonc<{ main?: string; d1_databases?: { binding?: string }[] }>(text);
     return {
-      ...(cfg.main ? { main: cfg.main } : {}),
+      ...(cfg.main ? { main: at(cfg.main) } : {}),
       bindings: (cfg.d1_databases ?? []).map((d) => d.binding).filter((b): b is string => !!b),
     };
   } catch {
@@ -74,8 +74,14 @@ function readWrangler(root: string): WranglerInfo | null {
   }
 }
 
-export function hasWranglerConfig(root: string): boolean {
-  return WRANGLER_NAMES.some((n) => existsSync(join(root, n)));
+/** Repo-relative wrangler configs: `config.wranglerConfigs`, else every tracked one, root first. */
+export function wranglerConfigs(root: string, config: FlaregateConfig): string[] {
+  if (config.wranglerConfigs)
+    return config.wranglerConfigs.filter((f) => existsSync(join(root, f)));
+  const names = new Set(WRANGLER_NAMES);
+  return listFiles(root)
+    .filter((f) => names.has(posix.basename(f)) && !f.split("/").includes("node_modules"))
+    .sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
 }
 
 function findDeletedImporters(
@@ -209,11 +215,12 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   // Runtime-only edges.
   const runtimeEdges: string[] = [];
   const migGlobs = config.migrations.map(globToRegExp);
-  const wrangler = readWrangler(root);
+  const workers = wranglerConfigs(root, config).map((f) => readWrangler(root, f));
+  const bindings = [...new Set(workers.flatMap((w) => w.bindings))];
   const touchedPaths = [...affected, ...deleted];
   if (touchedPaths.some((p) => matchesAny(p, migGlobs))) {
     let cands = workerAll.filter((t) => anyMod(t, (m) => m.usesCloudflareRuntime));
-    if (wrangler?.bindings.length) {
+    if (bindings.length) {
       // Tests share most of their closure, so check each file once.
       const mentions = new Map<string, boolean>();
       const mentionsBinding = (f: string): boolean => {
@@ -221,7 +228,7 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
         if (hit === undefined) {
           try {
             const text = readFileSync(join(root, f), "utf8");
-            hit = wrangler.bindings.some((b) => text.includes(b));
+            hit = bindings.some((b) => text.includes(b));
           } catch {
             hit = false;
           }
@@ -237,8 +244,10 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       runtimeEdges.push(`migrations -> ${cands.length} worker test(s)`);
     }
   }
-  if (wrangler?.main) {
-    const mainRel = posix.normalize(wrangler.main.replace(/^\.\//, ""));
+  let entryHit = false;
+  for (const w of workers) {
+    if (!w.main || entryHit) continue;
+    const mainRel = w.main;
     const mainFile = [
       mainRel,
       ...[".ts", ".tsx", ".js", ".mjs"].map((e) => stripExt(mainRel) + e),
@@ -248,13 +257,14 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       const hit =
         [...affected].some((p) => mainClosure.has(p)) ||
         (deletedImporters.size > 0 && [...deletedImporters].some((p) => mainClosure.has(p)));
-      if (hit) {
-        const entryTests = allTestFiles.filter((t) => anyMod(t, (m) => m.usesWorkerEntry));
-        if (entryTests.length) {
-          for (const t of entryTests) infected.add(t);
-          runtimeEdges.push(`worker-entry -> ${entryTests.length} test(s)`);
-        }
-      }
+      if (hit) entryHit = true;
+    }
+  }
+  if (entryHit) {
+    const entryTests = allTestFiles.filter((t) => anyMod(t, (m) => m.usesWorkerEntry));
+    if (entryTests.length) {
+      for (const t of entryTests) infected.add(t);
+      runtimeEdges.push(`worker-entry -> ${entryTests.length} test(s)`);
     }
   }
 

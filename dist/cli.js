@@ -600,28 +600,30 @@ var stripExt = (p) => p.replace(STRIP_EXT, "");
 var cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var sorted = (s) => [...s].sort(cmp);
 var WRANGLER_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
-function readWrangler(root) {
-  const name = WRANGLER_NAMES.find((n) => existsSync6(join6(root, n)));
-  if (!name)
-    return null;
-  const text = readFileSync6(join6(root, name), "utf8");
-  if (name.endsWith(".toml")) {
+function readWrangler(root, rel) {
+  const text = readFileSync6(join6(root, rel), "utf8");
+  const dir = posix3.dirname(rel);
+  const at = (m) => posix3.normalize(posix3.join(dir, m));
+  if (rel.endsWith(".toml")) {
     const main = /^\s*main\s*=\s*["']([^"']+)["']/m.exec(text)?.[1];
     const bindings = [...text.matchAll(/^\s*binding\s*=\s*["']([^"']+)["']/gm)].map((m) => m[1]);
-    return { ...main ? { main } : {}, bindings };
+    return { ...main ? { main: at(main) } : {}, bindings };
   }
   try {
     const cfg = parseJsonc(text);
     return {
-      ...cfg.main ? { main: cfg.main } : {},
+      ...cfg.main ? { main: at(cfg.main) } : {},
       bindings: (cfg.d1_databases ?? []).map((d) => d.binding).filter((b) => !!b)
     };
   } catch {
     return { bindings: [] };
   }
 }
-function hasWranglerConfig(root) {
-  return WRANGLER_NAMES.some((n) => existsSync6(join6(root, n)));
+function wranglerConfigs(root, config) {
+  if (config.wranglerConfigs)
+    return config.wranglerConfigs.filter((f) => existsSync6(join6(root, f)));
+  const names = new Set(WRANGLER_NAMES);
+  return listFiles(root).filter((f) => names.has(posix3.basename(f)) && !f.split("/").includes("node_modules")).sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
 }
 function findDeletedImporters(root, base, graph, deleted) {
   const out = new Set;
@@ -750,18 +752,19 @@ function buildPlan(opts) {
   }
   const runtimeEdges = [];
   const migGlobs = config.migrations.map(globToRegExp);
-  const wrangler = readWrangler(root);
+  const workers = wranglerConfigs(root, config).map((f) => readWrangler(root, f));
+  const bindings = [...new Set(workers.flatMap((w) => w.bindings))];
   const touchedPaths = [...affected, ...deleted];
   if (touchedPaths.some((p) => matchesAny(p, migGlobs))) {
     let cands = workerAll.filter((t) => anyMod(t, (m) => m.usesCloudflareRuntime));
-    if (wrangler?.bindings.length) {
+    if (bindings.length) {
       const mentions = new Map;
       const mentionsBinding = (f) => {
         let hit = mentions.get(f);
         if (hit === undefined) {
           try {
             const text = readFileSync6(join6(root, f), "utf8");
-            hit = wrangler.bindings.some((b) => text.includes(b));
+            hit = bindings.some((b) => text.includes(b));
           } catch {
             hit = false;
           }
@@ -779,8 +782,11 @@ function buildPlan(opts) {
       runtimeEdges.push(`migrations -> ${cands.length} worker test(s)`);
     }
   }
-  if (wrangler?.main) {
-    const mainRel = posix3.normalize(wrangler.main.replace(/^\.\//, ""));
+  let entryHit = false;
+  for (const w of workers) {
+    if (!w.main || entryHit)
+      continue;
+    const mainRel = w.main;
     const mainFile = [
       mainRel,
       ...[".ts", ".tsx", ".js", ".mjs"].map((e) => stripExt(mainRel) + e)
@@ -788,14 +794,16 @@ function buildPlan(opts) {
     if (mainFile) {
       const mainClosure = fwdClosure(mainFile);
       const hit = [...affected].some((p) => mainClosure.has(p)) || deletedImporters.size > 0 && [...deletedImporters].some((p) => mainClosure.has(p));
-      if (hit) {
-        const entryTests = allTestFiles.filter((t) => anyMod(t, (m) => m.usesWorkerEntry));
-        if (entryTests.length) {
-          for (const t of entryTests)
-            infected.add(t);
-          runtimeEdges.push(`worker-entry -> ${entryTests.length} test(s)`);
-        }
-      }
+      if (hit)
+        entryHit = true;
+    }
+  }
+  if (entryHit) {
+    const entryTests = allTestFiles.filter((t) => anyMod(t, (m) => m.usesWorkerEntry));
+    if (entryTests.length) {
+      for (const t of entryTests)
+        infected.add(t);
+      runtimeEdges.push(`worker-entry -> ${entryTests.length} test(s)`);
     }
   }
   const mode = fullSweep.length > 0 || infected.size > config.fullSweepThreshold ? "full" : "infected";
@@ -1103,15 +1111,27 @@ function optionalBin(root, step, pkg, bin, args) {
 }
 var wranglerDoctor = (root) => optionalBin(root, "doctor", "wrangler-doctor", "wrangler-doctor", ["--strict"]);
 var exportsShadow = (root) => optionalBin(root, "shadow", "exports-shadow", "exports-shadow", []);
-function wranglerDryRun(root) {
-  if (!hasWranglerConfig(root))
-    return Promise.resolve(skipped("dry-run", "no wrangler config"));
+async function wranglerDryRun(root, configs) {
+  if (configs.length === 0)
+    return skipped("dry-run", "no wrangler config");
   const bin = resolveBin(root, "wrangler", "wrangler");
   if (!bin)
-    return Promise.resolve(fail("dry-run", "wrangler is not installed (run: flaregate init)"));
-  return run("dry-run", node, [bin, "deploy", "--dry-run", "--outdir", ".cache/flaregate/dry-run"], {
-    cwd: root
-  });
+    return fail("dry-run", "wrangler is not installed (run: flaregate init)");
+  const start = performance.now();
+  const outs = [];
+  let ok = true;
+  for (const [i, cfg] of configs.entries()) {
+    const out = `.cache/flaregate/dry-run/${i}`;
+    const r = await run("dry-run", node, [bin, "deploy", "--dry-run", "-c", cfg, "--outdir", out], {
+      cwd: root
+    });
+    if (!r.ok)
+      ok = false;
+    outs.push(configs.length > 1 ? `[${cfg}]
+${r.output}` : r.output);
+  }
+  return { name: "dry-run", ok, ms: performance.now() - start, output: outs.join(`
+`) };
 }
 var ESLINT_EXT = /\.(?:[cm]?[jt]sx?)$/;
 function eslintCheck(root, files) {
@@ -1920,7 +1940,7 @@ async function shipCommand(root, opts = {}) {
   ]);
   const results = [...parallel, securityStep(root, config)];
   if (!ci)
-    results.push(await wranglerDryRun(root));
+    results.push(await wranglerDryRun(root, wranglerConfigs(root, config)));
   const ms = performance.now() - start;
   const ok = results.every((r) => r.ok);
   emit({ command: "ship", plan, results, ms, all: true }, opts.mode ?? "compact");

@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { parseJsonc } from "./util.ts";
 
 /**
- * flaregate assumes one Worker per repo: the Worker is the git root (one wrangler config, one
- * tsconfig.json, one package.json). The CLI always resolves the git root, even when run from a
- * subfolder, so repos with several Workers are not supported.
+ * flaregate works from the git root (it resolves it even when run from a subfolder). Every
+ * `wrangler.{jsonc,json,toml}` in the repo is a Worker: each gets its own dry-run in `ship` and its
+ * own runtime edges. Set `wranglerConfigs` to pick them by hand.
  */
 export interface FlaregateConfig {
   /** Globs of source files that make up the import graph. */
@@ -30,6 +30,8 @@ export interface FlaregateConfig {
    * repo's own vitest config, grouped by project).
    */
   testRunner: "auto" | "split" | "vitest";
+  /** Wrangler configs (repo-relative). Unset: every tracked `wrangler.{jsonc,json,toml}`. */
+  wranglerConfigs?: string[];
 }
 
 export const DEFAULT_CONFIG: FlaregateConfig = {
