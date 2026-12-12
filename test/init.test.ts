@@ -224,3 +224,37 @@ describe("cli", () => {
     );
   });
 });
+
+describe("init on an ESLint + vitest-projects bun monorepo", () => {
+  test("keeps the repo's scripts and tools, uses fg: names, bun install in the workflow", () => {
+    const scripts = {
+      check: "bun run typecheck && bun run lint",
+      verify: "bun run check",
+      lint: "eslint .",
+      typecheck: "bun run --filter './packages/*' typecheck",
+      test: "vitest run --project unit",
+    };
+    const root = mkRepo({
+      "package.json": JSON.stringify({ packageManager: "bun@1.4.2", scripts }),
+      "bun.lock": "{}\n",
+      "eslint.config.js": "export default [];\n",
+      ".gitignore": ".claude/\n",
+    });
+    const items = runInit(root, { install: false, ref: "abc123" });
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    for (const [k, v] of Object.entries(scripts)) expect(pkg.scripts[k]).toBe(v);
+    expect(pkg.scripts["fg:check"]).toBe("npm run -s flaregate -- check");
+    expect(pkg.scripts["fg:verify"]).toBe("npm run -s flaregate -- verify");
+    expect(pkg.scripts.ship).toBe("npm run -s flaregate -- ship");
+    expect(pkg.scripts["test:worker"]).toBeUndefined();
+    expect(pkg.devDependencies).toBeUndefined();
+    expect(existsSync(join(root, "biome.json"))).toBe(false);
+    const wf = readFileSync(join(root, ".github/workflows/flaregate.yml"), "utf8");
+    expect(wf).toContain("run: bun install --frozen-lockfile");
+    expect(wf).not.toContain("npm ci");
+    expect(items.some((i) => i.text.includes(".claude/settings.json is gitignored"))).toBe(true);
+    const once = readFileSync(join(root, "package.json"), "utf8");
+    runInit(root, { install: false, ref: "abc123" });
+    expect(readFileSync(join(root, "package.json"), "utf8")).toBe(once);
+  });
+});

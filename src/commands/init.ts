@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.ts";
 import { buildPlan, WRANGLER_NAMES } from "../plan.ts";
 import { parseJsonc } from "../util.ts";
+import { detectLinter, detectTestRunner } from "../workspace.ts";
 
 export interface InitOpts {
   install: boolean;
@@ -235,6 +236,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
   const pkgPath = join(root, "package.json");
   if (!existsSync(pkgPath)) throw new Error("flaregate init: no package.json in the repo root");
 
+  let shipScript = "ship";
   // 1. package.json scripts
   {
     const text = readFileSync(pkgPath, "utf8");
@@ -243,7 +245,22 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const scripts = isObj(pkg.scripts) ? pkg.scripts : {};
     const added: string[] = [];
     const kept: string[] = [];
-    for (const [k, v] of Object.entries(scriptsFor(opts.ref))) {
+    const linter = detectLinter(root, loadConfig(root));
+    const testRunner = detectTestRunner(root, loadConfig(root));
+    const wanted = scriptsFor(opts.ref);
+    // The repo's own lint / test setup stays in charge: no Biome or Bun-split helper scripts.
+    if (linter !== "biome") delete wanted.lint;
+    if (testRunner === "vitest") delete wanted["test:worker"];
+    // A gate command whose name the repo already uses for something else gets an `fg:` name.
+    for (const k of ["check", "ship", "verify"]) {
+      const cur = scripts[k];
+      if (typeof cur === "string" && !/^(?:flaregate |npm run -s flaregate -- )/.test(cur)) {
+        wanted[`fg:${k}`] = wanted[k] as string;
+        delete wanted[k];
+      }
+    }
+    shipScript = "ship" in wanted ? "ship" : "fg:ship";
+    for (const [k, v] of Object.entries(wanted)) {
       // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` needed the old devDependency).
       const ours =
         k in scripts &&
@@ -300,9 +317,12 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const have = (n: string): boolean =>
       (isObj(pkg.dependencies) && n in pkg.dependencies) ||
       (isObj(pkg.devDependencies) && n in pkg.devDependencies);
-    const missing = DEV_DEPS.filter(
-      (d) => !have(d.name) && !(d.name === "flaregate" && pkg.name === "flaregate"),
-    );
+    const cfg = loadConfig(root);
+    const skip = new Set<string>();
+    if (detectLinter(root, cfg) !== "biome") skip.add("@biomejs/biome");
+    if (detectTestRunner(root, cfg) === "vitest" || have("@cloudflare/vitest-pool-workers"))
+      skip.add("@cloudflare/vitest-plugin");
+    const missing = DEV_DEPS.filter((d) => !have(d.name) && !skip.has(d.name));
     if (!opts.install)
       add(
         "skipped",
@@ -340,8 +360,10 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     }
   }
 
-  // 3. biome.json
-  {
+  // 3. biome.json (only when Biome is the linter: never alongside an ESLint setup)
+  if (detectLinter(root, loadConfig(root)) !== "biome")
+    add("skipped", "biome.json not written (the repo lints with ESLint, or lint is off)");
+  else {
     const file = join(root, "biome.json");
     const tpl = readTemplate("biome.json");
     if (!existsSync(file)) {
@@ -432,7 +454,18 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
   // 6. GitHub workflow: `ship` runs in GitHub Actions, never inside the Workers Builds deploy.
   {
     const wf = join(root, ".github", "workflows", "flaregate.yml");
-    const r = writeSafe(wf, readTemplate("flaregate.yml"));
+    const install: Record<PackageManager, string> = {
+      bun: "bun install --frozen-lockfile",
+      pnpm: "npx -y pnpm install --frozen-lockfile",
+      yarn: "yarn install --frozen-lockfile",
+      npm: "npm ci",
+    };
+    const r = writeSafe(
+      wf,
+      readTemplate("flaregate.yml")
+        .replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`)
+        .replace("run: npm run ship", `run: npm run ${shipScript}`),
+    );
     add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
     const gate = join(root, "scripts", "ci-gate.mjs");
     if (existsSync(gate) && readFileSync(gate, "utf8").includes("flaregate"))
@@ -441,6 +474,12 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (ship now runs in GitHub Actions)",
       );
   }
+
+  if (spawnSync("git", ["check-ignore", "-q", ".claude/settings.json"], { cwd: root }).status === 0)
+    add(
+      "note",
+      ".claude/settings.json is gitignored, so the stop hook stays local: un-ignore it (e.g. `.claude/*` + `!.claude/settings.json`) to share it",
+    );
 
   // 7. Agent docs: one copy, in AGENTS.md (CLAUDE.md files usually `@AGENTS.md` it).
   {

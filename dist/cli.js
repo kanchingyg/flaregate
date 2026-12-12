@@ -1490,6 +1490,7 @@ function runInit(root, opts) {
   const pkgPath = join9(root, "package.json");
   if (!existsSync8(pkgPath))
     throw new Error("flaregate init: no package.json in the repo root");
+  let shipScript = "ship";
   {
     const text = readFileSync9(pkgPath, "utf8");
     const pkg = JSON.parse(text);
@@ -1497,7 +1498,22 @@ function runInit(root, opts) {
     const scripts = isObj(pkg.scripts) ? pkg.scripts : {};
     const added = [];
     const kept = [];
-    for (const [k, v] of Object.entries(scriptsFor(opts.ref))) {
+    const linter = detectLinter(root, loadConfig(root));
+    const testRunner = detectTestRunner(root, loadConfig(root));
+    const wanted = scriptsFor(opts.ref);
+    if (linter !== "biome")
+      delete wanted.lint;
+    if (testRunner === "vitest")
+      delete wanted["test:worker"];
+    for (const k of ["check", "ship", "verify"]) {
+      const cur = scripts[k];
+      if (typeof cur === "string" && !/^(?:flaregate |npm run -s flaregate -- )/.test(cur)) {
+        wanted[`fg:${k}`] = wanted[k];
+        delete wanted[k];
+      }
+    }
+    shipScript = "ship" in wanted ? "ship" : "fg:ship";
+    for (const [k, v] of Object.entries(wanted)) {
       const ours = k in scripts && typeof scripts[k] === "string" && (k === "flaregate" ? isRunner(scripts[k]) : /^flaregate /.test(scripts[k]));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;
@@ -1538,7 +1554,13 @@ function runInit(root, opts) {
   {
     const pkg = JSON.parse(readFileSync9(pkgPath, "utf8"));
     const have = (n) => isObj(pkg.dependencies) && (n in pkg.dependencies) || isObj(pkg.devDependencies) && (n in pkg.devDependencies);
-    const missing = DEV_DEPS.filter((d) => !have(d.name) && !(d.name === "flaregate" && pkg.name === "flaregate"));
+    const cfg = loadConfig(root);
+    const skip = new Set;
+    if (detectLinter(root, cfg) !== "biome")
+      skip.add("@biomejs/biome");
+    if (detectTestRunner(root, cfg) === "vitest" || have("@cloudflare/vitest-pool-workers"))
+      skip.add("@cloudflare/vitest-plugin");
+    const missing = DEV_DEPS.filter((d) => !have(d.name) && !skip.has(d.name));
     if (!opts.install)
       add("skipped", `install skipped (--no-install). Needed: ${missing.map((m) => m.spec).join(" ") || "nothing"}`);
     else if (missing.length === 0)
@@ -1559,7 +1581,9 @@ function runInit(root, opts) {
       add("note", "@cloudflare/vitest-pool-workers found. Migrate with: npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin");
     }
   }
-  {
+  if (detectLinter(root, loadConfig(root)) !== "biome")
+    add("skipped", "biome.json not written (the repo lints with ESLint, or lint is off)");
+  else {
     const file = join9(root, "biome.json");
     const tpl = readTemplate("biome.json");
     if (!existsSync8(file)) {
@@ -1620,12 +1644,20 @@ function runInit(root, opts) {
   }
   {
     const wf = join9(root, ".github", "workflows", "flaregate.yml");
-    const r = writeSafe(wf, readTemplate("flaregate.yml"));
+    const install = {
+      bun: "bun install --frozen-lockfile",
+      pnpm: "npx -y pnpm install --frozen-lockfile",
+      yarn: "yarn install --frozen-lockfile",
+      npm: "npm ci"
+    };
+    const r = writeSafe(wf, readTemplate("flaregate.yml").replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`).replace("run: npm run ship", `run: npm run ${shipScript}`));
     add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
     const gate = join9(root, "scripts", "ci-gate.mjs");
     if (existsSync8(gate) && readFileSync9(gate, "utf8").includes("flaregate"))
       add("note", "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (ship now runs in GitHub Actions)");
   }
+  if (spawnSync3("git", ["check-ignore", "-q", ".claude/settings.json"], { cwd: root }).status === 0)
+    add("note", ".claude/settings.json is gitignored, so the stop hook stays local: un-ignore it (e.g. `.claude/*` + `!.claude/settings.json`) to share it");
   {
     const a = upsertBlock(join9(root, "AGENTS.md"), readTemplate("AGENTS-SNIPPET.md"), true);
     add(a === "unchanged" ? "skipped" : "done", `AGENTS.md ${a}`);
