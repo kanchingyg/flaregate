@@ -157,8 +157,13 @@ export const exportsShadow = (root: string): Promise<StepResult> =>
   optionalBin(root, "shadow", "exports-shadow", "exports-shadow", []);
 
 /** `wrangler deploy --dry-run` for every Worker config, one after another (each bundles). */
-export async function wranglerDryRun(root: string, configs: string[]): Promise<StepResult> {
-  if (configs.length === 0) return skipped("dry-run", "no wrangler config");
+export async function wranglerDryRun(
+  root: string,
+  configs: string[],
+  notRun: string[] = [],
+): Promise<StepResult> {
+  const note = notRun.length ? `not dry-run: ${notRun.join(", ")}` : "";
+  if (configs.length === 0) return skipped("dry-run", note || "no wrangler config");
   const bin = resolveBin(root, "wrangler", "wrangler");
   if (!bin) return fail("dry-run", "wrangler is not installed (run: flaregate init)");
   const start = performance.now();
@@ -172,7 +177,14 @@ export async function wranglerDryRun(root: string, configs: string[]): Promise<S
     if (!r.ok) ok = false;
     outs.push(configs.length > 1 ? `[${cfg}]\n${r.output}` : r.output);
   }
-  return { name: "dry-run", ok, ms: performance.now() - start, output: outs.join("\n") };
+  if (note) outs.push(note);
+  return {
+    name: "dry-run",
+    ok,
+    ...(ok && note ? { warn: true } : {}),
+    ms: performance.now() - start,
+    output: outs.join("\n"),
+  };
 }
 
 const ESLINT_EXT = /\.(?:[cm]?[jt]sx?)$/;

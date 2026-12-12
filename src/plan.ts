@@ -74,6 +74,40 @@ function readWrangler(root: string, rel: string): WranglerInfo {
   }
 }
 
+/**
+ * Configs `ship` dry-runs: `config.dryRun` if set (`false`: none), else every Worker whose assets
+ * exist. A config with `assets` but no built directory (or none set, as with the Vite plugin)
+ * can't bundle before the repo's own build, so it is skipped with a reason instead of failing.
+ */
+export function dryRunConfigs(
+  root: string,
+  config: FlaregateConfig,
+): { run: string[]; skipped: string[] } {
+  if (config.dryRun === false) return { run: [], skipped: [] };
+  if (config.dryRun)
+    return { run: config.dryRun.filter((f) => existsSync(join(root, f))), skipped: [] };
+  const run: string[] = [];
+  const skipped: string[] = [];
+  for (const f of wranglerConfigs(root, config)) {
+    let assets: { directory?: string } | undefined;
+    try {
+      if (!f.endsWith(".toml"))
+        assets = parseJsonc<{ assets?: { directory?: string } }>(
+          readFileSync(join(root, f), "utf8"),
+        ).assets;
+    } catch {
+      /* let wrangler report it */
+    }
+    if (
+      assets &&
+      (!assets.directory || !existsSync(join(root, posix.dirname(f), assets.directory)))
+    )
+      skipped.push(`${f} (assets not built)`);
+    else run.push(f);
+  }
+  return { run, skipped };
+}
+
 /** Repo-relative wrangler configs: `config.wranglerConfigs`, else every tracked one, root first. */
 export function wranglerConfigs(root: string, config: FlaregateConfig): string[] {
   if (config.wranglerConfigs)
@@ -123,6 +157,45 @@ function findDeletedImporters(
   return out;
 }
 
+/** package.json keys that cannot change what code runs or resolves. */
+const INERT_PKG_KEYS = [
+  "scripts",
+  "description",
+  "keywords",
+  "author",
+  "contributors",
+  "license",
+  "repository",
+  "homepage",
+  "bugs",
+  "funding",
+  "version",
+];
+
+const canon = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => cmp(a, b)))
+      : x,
+  );
+
+/** True when a package.json differs from the baseline only in scripts/metadata. */
+function onlyInertPkgChange(root: string, base: string, path: string): boolean {
+  const before = trySh("git", ["show", `${base}:${path}`], root);
+  if (before === null) return false;
+  try {
+    const a = JSON.parse(before) as Record<string, unknown>;
+    const b = JSON.parse(readFileSync(join(root, path), "utf8")) as Record<string, unknown>;
+    for (const k of INERT_PKG_KEYS) {
+      delete a[k];
+      delete b[k];
+    }
+    return canon(a) === canon(b);
+  } catch {
+    return false;
+  }
+}
+
 const testStem = (p: string): string =>
   posix
     .basename(p)
@@ -153,7 +226,11 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   const { graph, ctx } = buildGraph(root, config);
   const fullGlobs = config.fullSweep.map(globToRegExp);
   const fullSweep: string[] = [];
-  for (const p of affected) if (matchesAny(p, fullGlobs)) fullSweep.push(`changed ${p}`);
+  for (const p of affected) {
+    if (!matchesAny(p, fullGlobs)) continue;
+    if (posix.basename(p) === "package.json" && onlyInertPkgChange(root, base, p)) continue;
+    fullSweep.push(`changed ${p}`);
+  }
   for (const p of deletedSet) if (matchesAny(p, fullGlobs)) fullSweep.push(`deleted ${p}`);
   for (const p of affected) {
     if (!p.endsWith(".d.ts") || !existsSync(join(root, p))) continue;

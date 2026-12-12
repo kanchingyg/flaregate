@@ -16,7 +16,7 @@ Flags: `--no-install`, `--ref <sha>` (the flaregate commit to pin; default `main
 
 Working on flaregate itself: rebuild with `bun run dist` and commit `dist/` (the script is not named `build`: npm would then try to build a git install, which breaks a SHA-pinned npx) together with the `src/` change.
 
-**Several Workers.** Every tracked `wrangler.{jsonc,json,toml}` is a Worker (set `wranglerConfigs` to choose them): `ship` dry-runs each one, and each config's `main` (resolved from the config's folder) and D1 bindings feed the runtime edges. Commands still resolve the git root.
+**Several Workers.** Every tracked `wrangler.{jsonc,json,toml}` is a Worker (set `wranglerConfigs` to choose them): `ship` dry-runs each one whose assets are built (a config with `assets` but no built directory, e.g. a Vite-plugin app before its build, is skipped with a note; set `dryRun` to a list, or `false`), and each config's `main` (resolved from the config's folder) and D1 bindings feed the runtime edges. Commands still resolve the git root.
 
 ## The three commands
 
@@ -76,7 +76,7 @@ flaregate itself is built with `bun build --target node` and runs under Node or 
    - a changed migration infects Worker tests that touch D1 (narrowed by the `d1_databases` bindings in the wrangler config, falling back to all runtime Worker tests);
    - tests using `exports.default` / `SELF` depend on the closure of the wrangler `main`.
 7. **Tests.** Cone tests, colocated tests (`x.ts` to `x.test.ts`, or `test/` mirrors) and runtime edges, split into Bun and Worker.
-8. **Full-sweep triggers.** Mode becomes `full` (every test) when any changed or deleted file matches `fullSweep` (wrangler config, tsconfig, lockfiles, `package.json`, `vitest.config.*`, and so on), when an ambient `.d.ts` changes, or when infected tests exceed `fullSweepThreshold`. TypeScript always runs in full.
+8. **Full-sweep triggers.** Mode becomes `full` (every test) when any changed or deleted file matches `fullSweep` (wrangler config, tsconfig, lockfiles, `package.json` unless only its scripts or metadata changed, `vitest.config.*`, and so on), when an ambient `.d.ts` changes, or when infected tests exceed `fullSweepThreshold`. TypeScript always runs in full.
 
 The plan is written to `.cache/affected/plan.json`.
 

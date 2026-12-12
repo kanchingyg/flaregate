@@ -32,6 +32,8 @@ export interface FlaregateConfig {
   testRunner: "auto" | "split" | "vitest";
   /** Wrangler configs (repo-relative). Unset: every tracked `wrangler.{jsonc,json,toml}`. */
   wranglerConfigs?: string[];
+  /** Configs `ship` dry-runs. Unset: every Worker whose assets are built; `false`: none. */
+  dryRun?: string[] | false;
 }
 
 export const DEFAULT_CONFIG: FlaregateConfig = {

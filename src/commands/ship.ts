@@ -1,7 +1,7 @@
 import { loadConfig } from "../config.ts";
 import { appendDevlog } from "../devlog.ts";
 import { markGreenIfClean } from "../git.ts";
-import { buildPlan, wranglerConfigs } from "../plan.ts";
+import { buildPlan, dryRunConfigs } from "../plan.ts";
 import { emit, type OutputMode } from "../report.ts";
 import {
   biomeCi,
@@ -52,7 +52,10 @@ export async function shipCommand(
   ]);
   const results: StepResult[] = [...parallel, securityStep(root, config)];
   // Workers Builds deploys right after this gate, so its dry-run is redundant there.
-  if (!ci) results.push(await wranglerDryRun(root, wranglerConfigs(root, config)));
+  if (!ci) {
+    const dr = dryRunConfigs(root, config);
+    results.push(await wranglerDryRun(root, dr.run, dr.skipped));
+  }
   const ms = performance.now() - start;
   const ok = results.every((r) => r.ok);
   emit({ command: "ship", plan, results, ms, all: true }, opts.mode ?? "compact");

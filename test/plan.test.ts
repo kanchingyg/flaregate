@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG } from "../src/config.ts";
-import { wranglerConfigs } from "../src/plan.ts";
+import { dryRunConfigs, wranglerConfigs } from "../src/plan.ts";
 import { cleanup, commitAll, mkRepo, plan, TSCONFIG, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -197,6 +197,56 @@ describe("several Workers", () => {
     const p = plan(root);
     expect(p.tests.worker).toContain("src/crm.worker.test.ts");
     expect(p.tests.worker).not.toContain("src/other.worker.test.ts");
+  });
+});
+
+describe("dry-run configs", () => {
+  test("configs whose assets are not built are skipped with a reason", () => {
+    const root = mkRepo({
+      ...base(),
+      "wrangler.jsonc": '{ "name": "a", "main": "src/index.ts" }\n',
+      "apps/api/wrangler.jsonc": '{ "name": "api", "assets": { "directory": "../web/dist" } }\n',
+      "apps/web/wrangler.jsonc": '{ "name": "web", "assets": { "not_found_handling": "none" } }\n',
+      "apps/site/wrangler.jsonc": '{ "name": "site", "assets": { "directory": "public" } }\n',
+      "apps/site/public/index.html": "<p>hi</p>\n",
+    });
+    expect(dryRunConfigs(root, DEFAULT_CONFIG)).toEqual({
+      run: ["wrangler.jsonc", "apps/site/wrangler.jsonc"],
+      skipped: [
+        "apps/api/wrangler.jsonc (assets not built)",
+        "apps/web/wrangler.jsonc (assets not built)",
+      ],
+    });
+    expect(dryRunConfigs(root, { ...DEFAULT_CONFIG, dryRun: false }).run).toEqual([]);
+  });
+});
+
+describe("package.json changes", () => {
+  const withPkg = (): Record<string, string> => ({
+    ...base(),
+    "package.json": '{ "name": "x", "scripts": { "a": "1" }, "dependencies": { "d": "1" } }\n',
+  });
+
+  test("a scripts-only edit does not force a full sweep", () => {
+    const root = mkRepo(withPkg());
+    write(
+      root,
+      "package.json",
+      '{ "name": "x", "scripts": { "a": "1", "b": "2" }, "dependencies": { "d": "1" } }\n',
+    );
+    expect(plan(root).mode).toBe("infected");
+  });
+
+  test("a dependency edit still forces a full sweep", () => {
+    const root = mkRepo(withPkg());
+    write(
+      root,
+      "package.json",
+      '{ "name": "x", "scripts": { "a": "1" }, "dependencies": { "d": "2" } }\n',
+    );
+    const p = plan(root);
+    expect(p.mode).toBe("full");
+    expect(p.fullSweep.join()).toContain("package.json");
   });
 });
 
