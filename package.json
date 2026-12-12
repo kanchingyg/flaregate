@@ -21,6 +21,7 @@
     "lint": "biome check .",
     "test": "bun test",
     "test:e2e": "bun run build && FLAREGATE_E2E=1 bun test test/e2e.test.ts --timeout 600000",
+    "prepare": "bun run build",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
