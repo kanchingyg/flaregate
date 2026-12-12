@@ -255,7 +255,8 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const wanted = scriptsFor(opts.ref);
     // The repo's own lint / test setup stays in charge: no Biome or Bun-split helper scripts.
     if (linter !== "biome") delete wanted.lint;
-    if (testRunner === "vitest") delete wanted["test:worker"];
+    // Same rule as the vitest.config.ts step: no worker tests yet, no worker test script.
+    if (testRunner === "vitest" || !hasWorkerTests(root)) delete wanted["test:worker"];
     // A gate command whose name the repo already uses for something else gets an `fg:` name.
     for (const k of ["check", "ship", "verify"]) {
       const cur = scripts[k];
@@ -417,9 +418,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     );
     if (hasVitest) add("skipped", "vitest.config already exists (not modified)");
     else if (!wr) add("skipped", "vitest.config.ts not written (no wrangler config found)");
-    else if (
-      buildPlan({ root, config: loadConfig(root), write: false }).allTests.worker.length === 0
-    )
+    else if (!hasWorkerTests(root))
       // A pure-Bun repo (like most early Workers repos) doesn't need it yet.
       add(
         "skipped",
@@ -539,4 +538,8 @@ export function initCommand(root: string, opts: InitOpts): number {
     console.error(e instanceof Error ? e.message : String(e));
     return 1;
   }
+}
+
+function hasWorkerTests(root: string): boolean {
+  return buildPlan({ root, config: loadConfig(root), write: false }).allTests.worker.length > 0;
 }

@@ -53,6 +53,7 @@ describe("init", () => {
     expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#main");
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
+    expect(pkg.scripts["test:worker"]).toBe("vitest run .worker.");
     expect(existsSync(join(root, "package.json.bak"))).toBe(true);
 
     const biome = JSON.parse(readFileSync(join(root, "biome.json"), "utf8"));
@@ -273,5 +274,19 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     const once = readFileSync(join(root, "package.json"), "utf8");
     runInit(root, { install: false, ref: "abc123" });
     expect(readFileSync(join(root, "package.json"), "utf8")).toBe(once);
+  });
+});
+
+describe("init without worker tests", () => {
+  test("does not add the test:worker script", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({ name: "x" }),
+      "wrangler.jsonc": '{ "name": "x" }\n',
+      "src/a.ts": "export {};\n",
+    });
+    runInit(root, { install: false });
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.scripts.ship).toBeDefined();
+    expect(pkg.scripts["test:worker"]).toBeUndefined();
   });
 });

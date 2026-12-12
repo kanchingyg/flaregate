@@ -1504,7 +1504,7 @@ function runInit(root, opts) {
     const wanted = scriptsFor(opts.ref);
     if (linter !== "biome")
       delete wanted.lint;
-    if (testRunner === "vitest")
+    if (testRunner === "vitest" || !hasWorkerTests(root))
       delete wanted["test:worker"];
     for (const k of ["check", "ship", "verify"]) {
       const cur = scripts[k];
@@ -1624,7 +1624,7 @@ function runInit(root, opts) {
       add("skipped", "vitest.config already exists (not modified)");
     else if (!wr)
       add("skipped", "vitest.config.ts not written (no wrangler config found)");
-    else if (buildPlan({ root, config: loadConfig(root), write: false }).allTests.worker.length === 0)
+    else if (!hasWorkerTests(root))
       add("skipped", "vitest.config.ts not written (no worker tests yet; re-run init after adding *.worker.test.ts)");
     else {
       writeFileSync4(join9(root, "vitest.config.ts"), readTemplate("vitest.config.ts").replaceAll("wrangler.jsonc", wr));
@@ -1697,6 +1697,9 @@ function initCommand(root, opts) {
     console.error(e instanceof Error ? e.message : String(e));
     return 1;
   }
+}
+function hasWorkerTests(root) {
+  return buildPlan({ root, config: loadConfig(root), write: false }).allTests.worker.length > 0;
 }
 
 // src/devlog.ts
