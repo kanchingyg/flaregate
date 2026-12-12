@@ -236,7 +236,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
   const pkgPath = join(root, "package.json");
   if (!existsSync(pkgPath)) throw new Error("flaregate init: no package.json in the repo root");
 
-  let shipScript = "ship";
+  const gateNames = { check: "check", ship: "ship", verify: "verify" };
   // 1. package.json scripts
   {
     const text = readFileSync(pkgPath, "utf8");
@@ -259,7 +259,8 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         delete wanted[k];
       }
     }
-    shipScript = "ship" in wanted ? "ship" : "fg:ship";
+    for (const k of ["check", "ship", "verify"] as const)
+      gateNames[k] = k in wanted ? k : `fg:${k}`;
     for (const [k, v] of Object.entries(wanted)) {
       // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` needed the old devDependency).
       const ours =
@@ -464,7 +465,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       wf,
       readTemplate("flaregate.yml")
         .replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`)
-        .replace("run: npm run ship", `run: npm run ${shipScript}`),
+        .replace("run: npm run ship", `run: npm run ${gateNames.ship}`),
     );
     add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
     const gate = join(root, "scripts", "ci-gate.mjs");
@@ -483,7 +484,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
 
   // 7. Agent docs: one copy, in AGENTS.md (CLAUDE.md files usually `@AGENTS.md` it).
   {
-    const a = upsertBlock(join(root, "AGENTS.md"), readTemplate("AGENTS-SNIPPET.md"), true);
+    const a = upsertBlock(
+      join(root, "AGENTS.md"),
+      readTemplate("AGENTS-SNIPPET.md")
+        .replaceAll("{{check}}", gateNames.check)
+        .replaceAll("{{ship}}", gateNames.ship)
+        .replaceAll("{{verify}}", gateNames.verify),
+      true,
+    );
     add(a === "unchanged" ? "skipped" : "done", `AGENTS.md ${a}`);
     if (
       existsSync(join(root, "CLAUDE.md")) &&
@@ -502,7 +510,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const file = join(root, ".gitignore");
     const text = existsSync(file) ? readFileSync(file, "utf8") : "";
     const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
-    const want = [".cache/", "*.bak"].filter(
+    const want = [".cache/", "*.bak", "*.bak.*"].filter(
       (l) => !have.has(l) && !(l === ".cache/" && have.has(".cache")),
     );
     if (want.length === 0) add("skipped", ".gitignore already ignores .cache/ and *.bak");

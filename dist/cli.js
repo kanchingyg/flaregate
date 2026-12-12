@@ -1490,7 +1490,7 @@ function runInit(root, opts) {
   const pkgPath = join9(root, "package.json");
   if (!existsSync8(pkgPath))
     throw new Error("flaregate init: no package.json in the repo root");
-  let shipScript = "ship";
+  const gateNames = { check: "check", ship: "ship", verify: "verify" };
   {
     const text = readFileSync9(pkgPath, "utf8");
     const pkg = JSON.parse(text);
@@ -1512,7 +1512,8 @@ function runInit(root, opts) {
         delete wanted[k];
       }
     }
-    shipScript = "ship" in wanted ? "ship" : "fg:ship";
+    for (const k of ["check", "ship", "verify"])
+      gateNames[k] = k in wanted ? k : `fg:${k}`;
     for (const [k, v] of Object.entries(wanted)) {
       const ours = k in scripts && typeof scripts[k] === "string" && (k === "flaregate" ? isRunner(scripts[k]) : /^flaregate /.test(scripts[k]));
       if (ours && scripts[k] !== v) {
@@ -1650,7 +1651,7 @@ function runInit(root, opts) {
       yarn: "yarn install --frozen-lockfile",
       npm: "npm ci"
     };
-    const r = writeSafe(wf, readTemplate("flaregate.yml").replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`).replace("run: npm run ship", `run: npm run ${shipScript}`));
+    const r = writeSafe(wf, readTemplate("flaregate.yml").replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`).replace("run: npm run ship", `run: npm run ${gateNames.ship}`));
     add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
     const gate = join9(root, "scripts", "ci-gate.mjs");
     if (existsSync8(gate) && readFileSync9(gate, "utf8").includes("flaregate"))
@@ -1659,7 +1660,7 @@ function runInit(root, opts) {
   if (spawnSync3("git", ["check-ignore", "-q", ".claude/settings.json"], { cwd: root }).status === 0)
     add("note", ".claude/settings.json is gitignored, so the stop hook stays local: un-ignore it (e.g. `.claude/*` + `!.claude/settings.json`) to share it");
   {
-    const a = upsertBlock(join9(root, "AGENTS.md"), readTemplate("AGENTS-SNIPPET.md"), true);
+    const a = upsertBlock(join9(root, "AGENTS.md"), readTemplate("AGENTS-SNIPPET.md").replaceAll("{{check}}", gateNames.check).replaceAll("{{ship}}", gateNames.ship).replaceAll("{{verify}}", gateNames.verify), true);
     add(a === "unchanged" ? "skipped" : "done", `AGENTS.md ${a}`);
     if (existsSync8(join9(root, "CLAUDE.md")) && !readFileSync9(join9(root, "CLAUDE.md"), "utf8").includes("AGENTS.md")) {
       add("note", "CLAUDE.md does not reference AGENTS.md: add `@AGENTS.md` to it so Claude Code reads the flaregate rules");
@@ -1669,7 +1670,7 @@ function runInit(root, opts) {
     const file = join9(root, ".gitignore");
     const text = existsSync8(file) ? readFileSync9(file, "utf8") : "";
     const have = new Set(text.split(/\r?\n/).map((l) => l.trim()));
-    const want = [".cache/", "*.bak"].filter((l) => !have.has(l) && !(l === ".cache/" && have.has(".cache")));
+    const want = [".cache/", "*.bak", "*.bak.*"].filter((l) => !have.has(l) && !(l === ".cache/" && have.has(".cache")));
     if (want.length === 0)
       add("skipped", ".gitignore already ignores .cache/ and *.bak");
     else {

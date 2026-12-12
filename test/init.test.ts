@@ -253,6 +253,9 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     expect(wf).toContain("run: bun install --frozen-lockfile");
     expect(wf).not.toContain("npm ci");
     expect(items.some((i) => i.text.includes(".claude/settings.json is gitignored"))).toBe(true);
+    const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
+    expect(agents).toContain("`npm run fg:check`");
+    expect(agents).not.toContain("{{");
     const once = readFileSync(join(root, "package.json"), "utf8");
     runInit(root, { install: false, ref: "abc123" });
     expect(readFileSync(join(root, "package.json"), "utf8")).toBe(once);
