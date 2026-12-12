@@ -190,16 +190,26 @@ describe("package manager detection", () => {
     );
   });
 
-  test("baseline turns off the formatter and violated rules only", () => {
+  test("baseline turns off the formatter and violated rules, keeping bug rules as warnings", () => {
     const cfg = applyBaseline(
       { linter: { rules: { nursery: { noFloatingPromises: "error" } } } },
-      { format: true, rules: ["lint/a11y/noSvgWithoutTitle", "lint/nursery/noFoo"] },
+      {
+        format: true,
+        rules: [
+          "lint/a11y/noSvgWithoutTitle",
+          "lint/nursery/noFoo",
+          "lint/suspicious/noDuplicateCase",
+          "lint/correctness/noVoidTypeReturn",
+        ],
+      },
     );
     expect(cfg).toEqual({
       linter: {
         rules: {
           nursery: { noFloatingPromises: "error", noFoo: "off" },
           a11y: { noSvgWithoutTitle: "off" },
+          suspicious: { noDuplicateCase: "warn" },
+          correctness: { noVoidTypeReturn: "warn" },
         },
       },
       formatter: { enabled: false },

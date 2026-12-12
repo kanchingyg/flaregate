@@ -1470,6 +1470,7 @@ function biomeBaseline(root) {
   const rules = [...errs].filter((c) => /^lint\/\w+\/\w+$/.test(c)).sort((a, b) => a.localeCompare(b));
   return format || rules.length ? { format, rules } : null;
 }
+var BUG_GROUPS = new Set(["correctness", "suspicious", "security"]);
 function applyBaseline(cfg, base) {
   if (base.format) {
     ensureObj(cfg, "formatter").enabled = false;
@@ -1478,7 +1479,7 @@ function applyBaseline(cfg, base) {
   const rules = ensureObj(ensureObj(cfg, "linter"), "rules");
   for (const cat of base.rules) {
     const [, group, rule] = cat.split("/");
-    ensureObj(rules, group)[rule] = "off";
+    ensureObj(rules, group)[rule] = BUG_GROUPS.has(group) ? "warn" : "off";
   }
   return cfg;
 }
@@ -1594,7 +1595,7 @@ function runInit(root, opts) {
       if (base) {
         writeFileSync4(file, `${JSON.stringify(applyBaseline(parseJsonc(tpl), base), null, 2)}
 `);
-        add("done", `biome.json baseline for existing code: ${base.format ? "formatter and import sorting off, " : ""}${base.rules.length} violated lint rule(s) off`);
+        add("done", `biome.json baseline for existing code: ${base.format ? "formatter and import sorting off, " : ""}${base.rules.length} violated lint rule(s) off (correctness/suspicious/security as warnings)`);
       }
     } else {
       const text = readFileSync9(file, "utf8");

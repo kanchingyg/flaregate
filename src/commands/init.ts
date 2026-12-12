@@ -214,6 +214,8 @@ export function biomeBaseline(root: string): Baseline | null {
   return format || rules.length ? { format, rules } : null;
 }
 
+const BUG_GROUPS = new Set(["correctness", "suspicious", "security"]);
+
 export function applyBaseline(
   cfg: Record<string, unknown>,
   base: Baseline,
@@ -225,7 +227,8 @@ export function applyBaseline(
   const rules = ensureObj(ensureObj(cfg, "linter"), "rules");
   for (const cat of base.rules) {
     const [, group, rule] = cat.split("/") as [string, string, string];
-    ensureObj(rules, group)[rule] = "off";
+    // Likely-bug groups stay visible as warnings (they never fail `biome ci`); style-ish rules go off.
+    ensureObj(rules, group)[rule] = BUG_GROUPS.has(group) ? "warn" : "off";
   }
   return cfg;
 }
@@ -378,7 +381,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         writeFileSync(file, `${JSON.stringify(applyBaseline(parseJsonc(tpl), base), null, 2)}\n`);
         add(
           "done",
-          `biome.json baseline for existing code: ${base.format ? "formatter and import sorting off, " : ""}${base.rules.length} violated lint rule(s) off`,
+          `biome.json baseline for existing code: ${base.format ? "formatter and import sorting off, " : ""}${base.rules.length} violated lint rule(s) off (correctness/suspicious/security as warnings)`,
         );
       }
     } else {
