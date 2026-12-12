@@ -19,12 +19,14 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
     config: loadConfig(root),
     ...(opts.base ? { base: opts.base } : {}),
   });
-  const results = await Promise.all([
-    biomeCheck(root, plan.lintFiles, { write: true }),
+  // Formatting rewrites files, so it finishes before anything reads them.
+  const lint = await biomeCheck(root, plan.lintFiles, { write: true });
+  const rest = await Promise.all([
     typecheck(root),
     bunTests(root, plan.tests.bun, plan.allTests.bun),
     workerTests(root, plan.tests.worker),
   ]);
+  const results = [lint, ...rest];
   const ms = performance.now() - start;
   const summary = summaryLine({ command: "check", plan, results, ms });
   return { ok: results.every((r) => r.ok), plan, results, ms, summary };
