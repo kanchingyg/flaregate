@@ -64,7 +64,10 @@ describe("init", () => {
     expect(biome.linter.domains.types).toBe("all");
     expect(existsSync(join(root, "biome.json.bak"))).toBe(true);
 
-    expect(readFileSync(join(root, "vitest.config.ts"), "utf8")).toContain('"./wrangler.jsonc"');
+    const vitestCfg = readFileSync(join(root, "vitest.config.ts"), "utf8");
+    expect(vitestCfg).toContain('"./wrangler.jsonc"');
+    // Files routed to vitest (e.g. test/b.test.ts importing cloudflare:*) must not be filtered out.
+    expect(vitestCfg).not.toMatch(/include\s*:/);
     expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(true);
     expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(true);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:begin -->");

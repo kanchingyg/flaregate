@@ -96,7 +96,7 @@ const SCRIPTS: Record<string, string> = {
   verify: "flaregate verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
-  "test:worker": "vitest run",
+  "test:worker": "vitest run .worker.",
 };
 
 const DEV_DEPS = [
