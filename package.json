@@ -1,0 +1,27 @@
+{
+  "name": "flaregate",
+  "version": "0.1.0",
+  "description": "Blast-radius testing gate for Cloudflare Workers repos written by AI agents: infected-file check, full ship gate, live deploy verdict.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "flaregate": "dist/cli.js" },
+  "files": ["dist", "templates", "README.md"],
+  "engines": { "node": ">=22.19" },
+  "scripts": {
+    "build": "bun build src/cli.ts --target node --outfile dist/cli.js --external oxc-parser --external oxc-resolver",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "bun test",
+    "prepublishOnly": "bun run build"
+  },
+  "dependencies": {
+    "oxc-parser": "^0.162.0",
+    "oxc-resolver": "^11.25.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/bun": "latest",
+    "@types/node": "^22",
+    "typescript": "7.0.2"
+  }
+}

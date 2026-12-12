@@ -1,0 +1,63 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseJsonc } from "./util.ts";
+
+export interface FlaregateConfig {
+  /** Globs of source files that make up the import graph. */
+  sources: string[];
+  /** Globs that identify test files. */
+  tests: string[];
+  /** Test files matching these always run under the Workers vitest plugin. */
+  workerTests: string[];
+  /** Any change matching these forces a full sweep (every test). */
+  fullSweep: string[];
+  /** Files whose change infects tests that hit the Worker through exports.default / SELF. */
+  routeRegistry: string[];
+  /** D1 migration globs: changes infect worker tests touching D1. */
+  migrations: string[];
+  /** Above this many infected tests, just run all of them. */
+  fullSweepThreshold: number;
+}
+
+export const DEFAULT_CONFIG: FlaregateConfig = {
+  sources: ["**/*.{ts,tsx,mts,cts,js,mjs,jsx}"],
+  tests: ["**/*.{test,spec}.{ts,tsx,mts,js,mjs}"],
+  workerTests: ["**/*.worker.{test,spec}.{ts,tsx,mts,js,mjs}"],
+  fullSweep: [
+    "wrangler.{json,jsonc,toml}",
+    "**/wrangler.{json,jsonc,toml}",
+    "worker-configuration.d.ts",
+    "tsconfig*.json",
+    "**/tsconfig*.json",
+    "package.json",
+    "package-lock.json",
+    "bun.lock",
+    "bun.lockb",
+    ".dev.vars*",
+    "vitest.config.*",
+    "bunfig.toml",
+    "**/env.d.ts",
+    "**/types/env.ts",
+    "**/middleware/index.ts",
+  ],
+  routeRegistry: ["src/routes.ts", "src/router.ts", "src/routes/index.ts"],
+  migrations: ["migrations/**/*.sql", "**/migrations/**/*.sql"],
+  fullSweepThreshold: 200,
+};
+
+export const PLAN_PATH = ".cache/affected/plan.json";
+
+/** Loads `flaregate.config.json` (or the "flaregate" key in package.json), merged over defaults. */
+export function loadConfig(repoRoot: string): FlaregateConfig {
+  let user: Partial<FlaregateConfig> = {};
+  const file = join(repoRoot, "flaregate.config.json");
+  if (existsSync(file)) user = parseJsonc(readFileSync(file, "utf8"));
+  else {
+    const pkgPath = join(repoRoot, "package.json");
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { flaregate?: Partial<FlaregateConfig> };
+      user = pkg.flaregate ?? {};
+    }
+  }
+  return { ...DEFAULT_CONFIG, ...user };
+}
