@@ -189,9 +189,8 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("flaregate check");
     expect(existsSync(join(root, "biome.json"))).toBe(true);
-    expect(existsSync(join(root, ".git/hooks/pre-push"))).toBe(true);
+    expect(existsSync(join(root, ".git/hooks/pre-push"))).toBe(false);
     expect(existsSync(join(root, ".claude/settings.json"))).toBe(true);
-    expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(true);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("flaregate:begin");
     // Our vitest.config.ts (with migrations) must survive.
     expect(readFileSync(join(root, "vitest.config.ts"), "utf8")).toContain("readD1Migrations");
@@ -253,40 +252,20 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     expect(readFileSync(join(root, ".cache/flaregate/devlog.md"), "utf8")).toContain("ship");
   }, 300_000);
 
-  test("hooks run on this platform: git pre-push (Git's sh) and Claude hooks (platform shell)", () => {
-    // pre-push: a real push triggers it; a failing gate must block the push.
-    write(root, "src/math.ts", 'export const add = (a: number, b: number): number => "x";\n');
-    git("add", "-A");
-    git("commit", "-q", "-m", "broken");
-    const blocked = sh("git", ["push", "-q", "origin", "main"]);
-    expect(blocked.status).not.toBe(0);
-    expect(blocked.stderr).not.toContain("127");
-    expect(blocked.stderr + blocked.stdout).toContain("flaregate ship ✗");
-    write(root, "src/math.ts", "export const add = (a: number, b: number): number => a + b;\n");
-    git("add", "-A");
-    git("commit", "-q", "-m", "fixed");
-    const pushed = sh("git", ["push", "-q", "origin", "main"]);
-    // (regression: ship's own DEVLOG.md write used to break the next ship's `biome ci`)
-    expect(pushed.status).toBe(0);
-
+  test("the Claude stop hook runs on this platform (platform shell)", () => {
     // Claude hooks: run the exact commands init wrote, through the platform shell.
     const settings = JSON.parse(readFileSync(join(root, ".claude/settings.json"), "utf8"));
     const stopCmd: string = settings.hooks.Stop[0].hooks[0].command;
-    const editCmd: string = settings.hooks.PostToolUse[0].hooks[0].command;
     const runHook = (cmd: string, input: object) =>
       spawnSync(cmd, { cwd: root, shell: true, encoding: "utf8", input: JSON.stringify(input) });
 
-    expect(runHook(stopCmd, { stop_hook_active: true }).status).toBe(0);
     expect(runHook(stopCmd, { stop_hook_active: false }).status).toBe(0); // clean: no-op
 
     write(root, "src/math.ts", 'export const add = (a: number, b: number): number => "x";\n');
     const stop = runHook(stopCmd, { stop_hook_active: false });
     expect(stop.status).toBe(2); // tells Claude to keep working
     expect(stop.stderr).toContain("TS2322");
-
-    write(root, "src/math.ts", "export const add=(a:number,b:number):number=>a+b\n");
-    const edit = runHook(editCmd, { tool_input: { file_path: join(root, "src/math.ts") } });
-    expect(edit.status).toBe(0);
-    expect(readFileSync(join(root, "src/math.ts"), "utf8")).toContain("(a: number, b: number)");
+    // The agent's retry is re-verified even when Claude Code says the hook already fired.
+    expect(runHook(stopCmd, { stop_hook_active: true }).status).toBe(2);
   }, 600_000);
 });

@@ -66,7 +66,7 @@ export function workerTests(root: string, files: string[]): Promise<StepResult> 
       fail(
         "worker",
         "vitest is not installed, but worker tests exist.\n" +
-          "Install it: npm install -D vitest@^5 @cloudflare/vitest-plugin (or run: flaregate init)",
+          "Install it: npm install -D vitest@5 @cloudflare/vitest-plugin (or run: flaregate init)",
       ),
     );
   }

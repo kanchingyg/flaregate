@@ -15,13 +15,13 @@ const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
 Usage: flaregate <command> [options]
 
 Commands:
-  init [--no-install] [--reformat] [--yes]   Set up scripts, hooks, biome, docs in this repo
+  init [--no-install]                        Set up scripts, hook, biome, docs in this repo
   check [--base <ref>]                       Lint, typecheck and test only the infected files
   ship                                       Full gate: ci lint, tsc, all tests, dry-run deploy
   verify [sha] [--repo o/r] [--timeout s]    Wait for the Workers Builds verdict via gh
   plan [--base <ref>]                        Print the infected-file plan as JSON
   mark-green                                 Record HEAD as the last green commit
-  hook <stop|post-edit>                      Claude Code hook entry points (JSON on stdin)
+  hook stop                                  Claude Code stop hook (JSON on stdin)
 
 Output (check, ship, verify):
   (default)        One line on pass; on fail only the failing steps, de-noised,
@@ -107,11 +107,7 @@ async function main(): Promise<number> {
   const baseOpt = base ? { base } : {};
   switch (cmd) {
     case "init":
-      return initCommand(root, {
-        install: !flags.has("no-install"),
-        reformat: flags.has("reformat"),
-        yes: flags.has("yes"),
-      });
+      return initCommand(root, { install: !flags.has("no-install") });
     case "check":
       return checkCommand(root, { ...baseOpt, mode });
     case "ship":

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { runInit } from "../src/commands/init.ts";
+import { detectPackageManager, runInit } from "../src/commands/init.ts";
 import { cleanup, git, mkRepo, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -17,15 +17,13 @@ const snapshot = (root: string): Record<string, string> => {
     }
   };
   walk(root);
-  const hook = join(root, ".git", "hooks", "pre-push");
-  if (existsSync(hook)) out["#pre-push"] = readFileSync(hook, "utf8");
   return out;
 };
 
 describe("init", () => {
-  const opts = { install: false, reformat: false, yes: true };
+  const opts = { install: false };
 
-  test("writes backups, merges without overwriting, and is idempotent", async () => {
+  test("writes backups, merges without overwriting, and is idempotent", () => {
     const root = mkRepo({
       "package.json": JSON.stringify(
         { name: "x", scripts: { check: "my-own-check", build: "b" } },
@@ -41,14 +39,13 @@ describe("init", () => {
       ".gitignore": "node_modules\n",
       "test/a.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv;\n',
     });
-    write(root, ".git/hooks/pre-push", "#!/bin/sh\necho old\n");
     write(
       root,
       ".claude/settings.json",
       JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }),
     );
 
-    await runInit(root, opts);
+    runInit(root, opts);
 
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
@@ -69,43 +66,41 @@ describe("init", () => {
     // Files routed to vitest (e.g. test/b.test.ts importing cloudflare:*) must not be filtered out.
     expect(vitestCfg).not.toMatch(/include\s*:/);
     expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(true);
-    expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(true);
+    expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(false);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:begin -->");
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("hello");
     expect(existsSync(join(root, "AGENTS.md.bak"))).toBe(true);
     expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
     expect(readFileSync(join(root, ".gitignore"), "utf8")).toContain(".cache/");
 
-    const hook = readFileSync(join(root, ".git", "hooks", "pre-push"), "utf8");
-    expect(hook).toContain("flaregate ship");
-    expect(hook).toContain("pre-push.bak");
-    expect(readFileSync(join(root, ".git", "hooks", "pre-push.bak"), "utf8")).toContain("echo old");
+    // No pre-push hook (ship runs in CI), no post-edit hook (formatting is `check`).
+    expect(existsSync(join(root, ".git", "hooks", "pre-push"))).toBe(false);
 
     const claude = JSON.parse(readFileSync(join(root, ".claude/settings.json"), "utf8"));
     expect(claude.hooks.Stop).toHaveLength(2);
-    expect(claude.hooks.PostToolUse).toHaveLength(1);
+    expect(claude.hooks.PostToolUse).toBeUndefined();
 
     const before = snapshot(root);
-    await runInit(root, opts);
+    runInit(root, opts);
     expect(snapshot(root)).toEqual(before);
     git(root, "status");
   });
 
-  test("pure-Bun repo: no vitest.config, and a foreign ci-gate is left alone", async () => {
+  test("pure-Bun repo: no vitest.config, and a foreign ci-gate is left alone", () => {
     const root = mkRepo({
       "package.json": '{ "name": "y" }\n',
       "wrangler.jsonc": '{ "name": "y" }\n',
       "src/a.test.ts": 'import { test } from "bun:test";\ntest("a", () => {});\n',
       "scripts/ci-gate.mjs": "// my own gate\n",
     });
-    await runInit(root, opts);
+    runInit(root, opts);
     expect(existsSync(join(root, "vitest.config.ts"))).toBe(false);
     expect(readFileSync(join(root, "scripts/ci-gate.mjs"), "utf8")).toBe("// my own gate\n");
   });
 
-  test("fails without package.json", async () => {
+  test("fails without package.json", () => {
     const root = mkRepo({ "a.txt": "x" });
-    await expect(runInit(root, opts)).rejects.toThrow(/package.json/);
+    expect(() => runInit(root, opts)).toThrow(/package.json/);
   });
 });
 
@@ -124,5 +119,27 @@ describe("AGENTS.md block", () => {
       "# A\n\n<!-- flaregate:begin -->\nnew rules\n<!-- flaregate:end -->\n\n## Mine\n\n",
     );
     expect(upsertBlock(file, "new rules", true)).toBe("unchanged");
+  });
+});
+
+describe("package manager detection", () => {
+  const pm = (files: Record<string, string>): string =>
+    detectPackageManager(mkRepo({ "package.json": "{}\n", ...files }));
+
+  test("follows the lockfile", () => {
+    expect(pm({ "bun.lock": "" })).toBe("bun");
+    expect(pm({ "bun.lockb": "" })).toBe("bun");
+    expect(pm({ "pnpm-lock.yaml": "" })).toBe("pnpm");
+    expect(pm({ "yarn.lock": "" })).toBe("yarn");
+    expect(pm({ "package-lock.json": "{}" })).toBe("npm");
+    expect(pm({})).toBe("npm");
+  });
+
+  test("package.json `packageManager` wins", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({ packageManager: "pnpm@9.1.0" }),
+      "bun.lock": "",
+    });
+    expect(detectPackageManager(root)).toBe("pnpm");
   });
 });

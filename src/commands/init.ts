@@ -1,24 +1,20 @@
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
-  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.ts";
-import { isClean } from "../git.ts";
 import { buildPlan, WRANGLER_NAMES } from "../plan.ts";
-import { parseJsonc, resolveBin, run, sh, trySh } from "../util.ts";
+import { parseJsonc } from "../util.ts";
 
 export interface InitOpts {
   install: boolean;
-  reformat: boolean;
-  yes: boolean;
 }
 
 export interface InitItem {
@@ -103,21 +99,39 @@ const DEV_DEPS = [
   { name: "typescript", spec: "typescript@7" },
   { name: "@biomejs/biome", spec: "@biomejs/biome@2.6.10" },
   { name: "wrangler", spec: "wrangler" },
-  { name: "vitest", spec: "vitest@^5" },
+  { name: "vitest", spec: "vitest@5" },
   { name: "@cloudflare/vitest-plugin", spec: "@cloudflare/vitest-plugin" },
   { name: "flaregate", spec: "flaregate" },
 ];
 
-export const CLAUDE_STOP = "npx --no-install flaregate hook stop";
-export const CLAUDE_POST_EDIT = "npx --no-install flaregate hook post-edit";
-const HOOK_MARKER = "flaregate ship";
+export type PackageManager = "bun" | "pnpm" | "yarn" | "npm";
 
-function hooksDir(root: string): string {
-  const configured = trySh("git", ["config", "core.hooksPath"], root)?.trim();
-  if (configured) return isAbsolute(configured) ? configured : resolve(root, configured);
-  const p = sh("git", ["rev-parse", "--git-path", "hooks"], root).trim();
-  return isAbsolute(p) ? p : resolve(root, p);
+const INSTALL_CMD: Record<PackageManager, string[]> = {
+  bun: ["bun", "add", "-d"],
+  pnpm: ["pnpm", "add", "-D"],
+  yarn: ["yarn", "add", "-D"],
+  npm: ["npm", "install", "-D"],
+};
+
+/** The repo's package manager: `packageManager` in package.json, else its lockfile, else npm. */
+export function detectPackageManager(root: string): PackageManager {
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      packageManager?: string;
+    };
+    const name = pkg.packageManager?.split("@")[0];
+    if (name === "bun" || name === "pnpm" || name === "yarn" || name === "npm") return name;
+  } catch {
+    /* fall through to lockfiles */
+  }
+  const has = (f: string): boolean => existsSync(join(root, f));
+  if (has("bun.lock") || has("bun.lockb")) return "bun";
+  if (has("pnpm-lock.yaml")) return "pnpm";
+  if (has("yarn.lock")) return "yarn";
+  return "npm";
 }
+
+export const CLAUDE_STOP = "npx --no-install flaregate hook stop";
 
 function hasHook(list: unknown, command: string): boolean {
   if (!Array.isArray(list)) return false;
@@ -155,19 +169,13 @@ export function upsertBlock(
   return writeSafe(file, next);
 }
 
-export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]> {
+export function runInit(root: string, opts: InitOpts): InitItem[] {
   const items: InitItem[] = [];
   const add = (status: InitItem["status"], text: string): void => {
     items.push({ status, text });
   };
   const pkgPath = join(root, "package.json");
   if (!existsSync(pkgPath)) throw new Error("flaregate init: no package.json in the repo root");
-  if (opts.reformat && !isClean(root)) {
-    throw new Error(
-      "flaregate init --reformat requires a clean working tree. Commit or stash first.",
-    );
-  }
-  const initDirtyBefore = new Set<string>();
 
   // 1. package.json scripts
   {
@@ -212,11 +220,14 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     if (!opts.install)
       add(
         "skipped",
-        `npm install skipped (--no-install). Needed: ${missing.map((m) => m.spec).join(" ") || "nothing"}`,
+        `install skipped (--no-install). Needed: ${missing.map((m) => m.spec).join(" ") || "nothing"}`,
       );
     else if (missing.length === 0) add("skipped", "devDependencies already installed");
     else {
-      const r = spawnSync("npm", ["install", "-D", ...missing.map((m) => m.spec)], {
+      const pm = detectPackageManager(root);
+      const [cmd, ...pmArgs] = INSTALL_CMD[pm] as [string, ...string[]];
+      // Windows needs the shell for the .cmd shim; no spec contains a cmd metacharacter.
+      const r = spawnSync(cmd, [...pmArgs, ...missing.map((m) => m.spec)], {
         cwd: root,
         stdio: "inherit",
         shell: process.platform === "win32",
@@ -224,8 +235,8 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
       add(
         r.status === 0 ? "done" : "note",
         r.status === 0
-          ? `installed: ${missing.map((m) => m.spec).join(", ")}`
-          : "npm install failed; install the devDependencies manually",
+          ? `installed with ${pm}: ${missing.map((m) => m.spec).join(", ")}`
+          : `${pm} install failed; install the devDependencies manually`,
       );
     }
     const nm = (n: string): boolean => existsSync(join(root, "node_modules", n)) || have(n);
@@ -300,34 +311,7 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     }
   }
 
-  // 5. git pre-push hook
-  {
-    const dir = hooksDir(root);
-    const file = join(dir, "pre-push");
-    const ours = "#!/bin/sh\nexec npx --no-install flaregate ship\n";
-    mkdirSync(dir, { recursive: true });
-    if (!existsSync(file)) {
-      writeFileSync(file, ours);
-      add("done", "git pre-push hook installed");
-    } else if (readFileSync(file, "utf8").includes(HOOK_MARKER)) {
-      add("skipped", "git pre-push hook already installed");
-    } else {
-      const bak = backup(file);
-      const bakName = bak.slice(dir.length + 1);
-      writeFileSync(
-        file,
-        `#!/bin/sh\n"$(dirname "$0")/${bakName}" "$@" || exit $?\nexec npx --no-install flaregate ship\n`,
-      );
-      add("done", `git pre-push hook installed (previous hook chained: ${bakName})`);
-    }
-    try {
-      chmodSync(file, 0o755);
-    } catch {
-      /* windows */
-    }
-  }
-
-  // 6. Claude hooks
+  // 5. Claude hooks (the stop hook is the only one: ship runs in CI, formatting is `check`)
   {
     const file = join(root, ".claude", "settings.json");
     const text = existsSync(file) ? readFileSync(file, "utf8") : "{}";
@@ -335,18 +319,10 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     const next = structuredClone(cur);
     const hooks = ensureObj(next, "hooks");
     const stop = Array.isArray(hooks.Stop) ? hooks.Stop : [];
-    const post = Array.isArray(hooks.PostToolUse) ? hooks.PostToolUse : [];
     if (!hasHook(stop, CLAUDE_STOP))
       // Claude's default hook timeout is 60s; a cold full tsc + tests can exceed that.
       stop.push({ hooks: [{ type: "command", command: CLAUDE_STOP, timeout: 600 }] });
-    if (!hasHook(post, CLAUDE_POST_EDIT)) {
-      post.push({
-        matcher: "Edit|Write|MultiEdit",
-        hooks: [{ type: "command", command: CLAUDE_POST_EDIT, timeout: 30 }],
-      });
-    }
     hooks.Stop = stop;
-    hooks.PostToolUse = post;
     const changed = writeJsonIfChanged(file, cur, next, detectIndent(text));
     add(
       changed ? "done" : "skipped",
@@ -356,7 +332,7 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     );
   }
 
-  // 7. ci-gate
+  // 6. ci-gate
   {
     const gate = join(root, "scripts", "ci-gate.mjs");
     if (existsSync(gate) && !readFileSync(gate, "utf8").includes("flaregate")) {
@@ -375,21 +351,22 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     );
   }
 
-  // 8. Agent docs
+  // 7. Agent docs: one copy, in AGENTS.md (CLAUDE.md files usually `@AGENTS.md` it).
   {
-    const r = writeSafe(
-      join(root, ".claude", "skills", "flaregate", "SKILL.md"),
-      readTemplate("SKILL.md"),
-    );
-    add(r === "unchanged" ? "skipped" : "done", `.claude/skills/flaregate/SKILL.md ${r}`);
-    const snippet = readTemplate("AGENTS-SNIPPET.md");
-    const a = upsertBlock(join(root, "AGENTS.md"), snippet, true);
+    const a = upsertBlock(join(root, "AGENTS.md"), readTemplate("AGENTS-SNIPPET.md"), true);
     add(a === "unchanged" ? "skipped" : "done", `AGENTS.md ${a}`);
-    const c = upsertBlock(join(root, "CLAUDE.md"), snippet, false);
-    if (c !== "absent") add(c === "unchanged" ? "skipped" : "done", `CLAUDE.md ${c}`);
+    if (
+      existsSync(join(root, "CLAUDE.md")) &&
+      !readFileSync(join(root, "CLAUDE.md"), "utf8").includes("AGENTS.md")
+    ) {
+      add(
+        "note",
+        "CLAUDE.md does not reference AGENTS.md: add `@AGENTS.md` to it so Claude Code reads the flaregate rules",
+      );
+    }
   }
 
-  // 9. .gitignore: append-only (never rewrites a line), so no .bak is needed.
+  // 8. .gitignore: append-only (never rewrites a line), so no .bak is needed.
   //    `*.bak` keeps init's own backups out of commits.
   {
     const file = join(root, ".gitignore");
@@ -405,61 +382,12 @@ export async function runInit(root: string, opts: InitOpts): Promise<InitItem[]>
     }
   }
 
-  // 10. --reformat
-  if (opts.reformat) {
-    for (const l of sh("git", ["status", "--porcelain"], root).split("\n").filter(Boolean)) {
-      initDirtyBefore.add(l.slice(3).replace(/^"|"$/g, ""));
-    }
-    const bin = resolveBin(root, "@biomejs/biome", "biome");
-    if (!bin) add("note", "--reformat skipped: @biomejs/biome is not installed");
-    else {
-      await run("reformat", "node", [bin, "check", "--write", "."], { cwd: root });
-      const touched = sh("git", ["status", "--porcelain"], root)
-        .split("\n")
-        .filter((l) => l && !l.startsWith("??"))
-        .map((l) => l.slice(3).replace(/^"|"$/g, ""))
-        .filter((p) => !initDirtyBefore.has(p));
-      if (touched.length === 0) add("skipped", "--reformat: nothing to reformat");
-      else {
-        sh("git", ["add", "--", ...touched], root);
-        sh(
-          "git",
-          ["commit", "-m", "style: adopt biome formatting (flaregate)", "--", ...touched],
-          root,
-        );
-        const sha = sh("git", ["rev-parse", "HEAD"], root).trim();
-        const ignoreFile = join(root, ".git-blame-ignore-revs");
-        const prev = existsSync(ignoreFile) ? readFileSync(ignoreFile, "utf8") : "";
-        writeSafe(
-          ignoreFile,
-          `${prev}${prev && !prev.endsWith("\n") ? "\n" : ""}# style: adopt biome formatting (flaregate)\n${sha}\n`,
-        );
-        sh("git", ["add", ".git-blame-ignore-revs"], root);
-        sh(
-          "git",
-          [
-            "commit",
-            "-m",
-            "chore: ignore biome reformat in git blame",
-            "--",
-            ".git-blame-ignore-revs",
-          ],
-          root,
-        );
-        sh("git", ["config", "blame.ignoreRevsFile", ".git-blame-ignore-revs"], root);
-        add(
-          "done",
-          `reformatted ${touched.length} file(s) in commit ${sha.slice(0, 7)} and added it to .git-blame-ignore-revs`,
-        );
-      }
-    }
-  }
   return items;
 }
 
-export async function initCommand(root: string, opts: InitOpts): Promise<number> {
+export function initCommand(root: string, opts: InitOpts): number {
   try {
-    const items = await runInit(root, opts);
+    const items = runInit(root, opts);
     const icon = { done: "✓", skipped: "–", note: "!" } as const;
     console.log("flaregate init:");
     for (const i of items) console.log(`  ${icon[i.status]} ${i.text}`);
