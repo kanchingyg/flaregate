@@ -619,6 +619,26 @@ function readWrangler(root, rel) {
     return { bindings: [] };
   }
 }
+function dryRunConfigs(root, config) {
+  if (config.dryRun === false)
+    return { run: [], skipped: [] };
+  if (config.dryRun)
+    return { run: config.dryRun.filter((f) => existsSync6(join6(root, f))), skipped: [] };
+  const run = [];
+  const skipped = [];
+  for (const f of wranglerConfigs(root, config)) {
+    let assets;
+    try {
+      if (!f.endsWith(".toml"))
+        assets = parseJsonc(readFileSync6(join6(root, f), "utf8")).assets;
+    } catch {}
+    if (assets && (!assets.directory || !existsSync6(join6(root, posix3.dirname(f), assets.directory))))
+      skipped.push(`${f} (assets not built)`);
+    else
+      run.push(f);
+  }
+  return { run, skipped };
+}
 function wranglerConfigs(root, config) {
   if (config.wranglerConfigs)
     return config.wranglerConfigs.filter((f) => existsSync6(join6(root, f)));
@@ -668,6 +688,36 @@ function findDeletedImporters(root, base, graph, deleted) {
   }
   return out;
 }
+var INERT_PKG_KEYS = [
+  "scripts",
+  "description",
+  "keywords",
+  "author",
+  "contributors",
+  "license",
+  "repository",
+  "homepage",
+  "bugs",
+  "funding",
+  "version"
+];
+var canon = (v) => JSON.stringify(v, (_k, x) => x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => cmp(a, b))) : x);
+function onlyInertPkgChange(root, base, path) {
+  const before = trySh("git", ["show", `${base}:${path}`], root);
+  if (before === null)
+    return false;
+  try {
+    const a = JSON.parse(before);
+    const b = JSON.parse(readFileSync6(join6(root, path), "utf8"));
+    for (const k of INERT_PKG_KEYS) {
+      delete a[k];
+      delete b[k];
+    }
+    return canon(a) === canon(b);
+  } catch {
+    return false;
+  }
+}
 var testStem = (p) => posix3.basename(p).replace(/\.(?:test|spec)\.[^.]+$/, "").replace(/\.worker$/, "");
 var srcStem = (p) => posix3.basename(p).replace(/\.[^.]+$/, "");
 var inTestDir = (p) => p.split("/").some((s) => /^(?:tests?|__tests__)$/.test(s));
@@ -691,9 +741,13 @@ function buildPlan(opts) {
   const { graph, ctx } = buildGraph(root, config);
   const fullGlobs = config.fullSweep.map(globToRegExp);
   const fullSweep = [];
-  for (const p of affected)
-    if (matchesAny(p, fullGlobs))
-      fullSweep.push(`changed ${p}`);
+  for (const p of affected) {
+    if (!matchesAny(p, fullGlobs))
+      continue;
+    if (posix3.basename(p) === "package.json" && onlyInertPkgChange(root, base, p))
+      continue;
+    fullSweep.push(`changed ${p}`);
+  }
   for (const p of deletedSet)
     if (matchesAny(p, fullGlobs))
       fullSweep.push(`deleted ${p}`);
@@ -1118,9 +1172,10 @@ function optionalBin(root, step, pkg, bin, args) {
 }
 var wranglerDoctor = (root) => optionalBin(root, "doctor", "wrangler-doctor", "wrangler-doctor", ["--strict"]);
 var exportsShadow = (root) => optionalBin(root, "shadow", "exports-shadow", "exports-shadow", []);
-async function wranglerDryRun(root, configs) {
+async function wranglerDryRun(root, configs, notRun = []) {
+  const note = notRun.length ? `not dry-run: ${notRun.join(", ")}` : "";
   if (configs.length === 0)
-    return skipped("dry-run", "no wrangler config");
+    return skipped("dry-run", note || "no wrangler config");
   const bin = resolveBin(root, "wrangler", "wrangler");
   if (!bin)
     return fail("dry-run", "wrangler is not installed (run: flaregate init)");
@@ -1137,8 +1192,16 @@ async function wranglerDryRun(root, configs) {
     outs.push(configs.length > 1 ? `[${cfg}]
 ${r.output}` : r.output);
   }
-  return { name: "dry-run", ok, ms: performance.now() - start, output: outs.join(`
-`) };
+  if (note)
+    outs.push(note);
+  return {
+    name: "dry-run",
+    ok,
+    ...ok && note ? { warn: true } : {},
+    ms: performance.now() - start,
+    output: outs.join(`
+`)
+  };
 }
 var ESLINT_EXT = /\.(?:[cm]?[jt]sx?)$/;
 function eslintCheck(root, files) {
@@ -1962,8 +2025,10 @@ async function shipCommand(root, opts = {}) {
     exportsShadow(root)
   ]);
   const results = [...parallel, securityStep(root, config)];
-  if (!ci)
-    results.push(await wranglerDryRun(root, wranglerConfigs(root, config)));
+  if (!ci) {
+    const dr = dryRunConfigs(root, config);
+    results.push(await wranglerDryRun(root, dr.run, dr.skipped));
+  }
   const ms = performance.now() - start;
   const ok = results.every((r) => r.ok);
   emit({ command: "ship", plan, results, ms, all: true }, opts.mode ?? "compact");
