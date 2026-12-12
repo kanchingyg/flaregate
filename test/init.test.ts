@@ -203,3 +203,24 @@ describe("package manager detection", () => {
     });
   });
 });
+
+describe("cli", () => {
+  test("init --ref <sha> pins the runner", () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    const r = Bun.spawnSync(
+      [
+        "bun",
+        join(import.meta.dir, "..", "src", "cli.ts"),
+        "init",
+        "--no-install",
+        "--ref",
+        "abc123",
+      ],
+      { cwd: root },
+    );
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
+      "npx -y https://codeload.github.com/kanchingyg/flaregate/tar.gz/abc123",
+    );
+  });
+});

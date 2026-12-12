@@ -106,9 +106,10 @@ function parseJsonc(text) {
           while (j < text.length && text[j] !== `
 `)
             j++;
-        else if (text.startsWith("/*", j))
-          j = text.indexOf("*/", j + 2) + 2 || text.length;
-        else
+        else if (text.startsWith("/*", j)) {
+          const e = text.indexOf("*/", j + 2);
+          j = e === -1 ? text.length : e + 2;
+        } else
           break;
       }
       if (text[j] === "}" || text[j] === "]")
@@ -272,9 +273,6 @@ function changedFiles(root, base) {
     out.push({ path: toPosix(p), kind: "U" });
   return out;
 }
-function showAt(root, sha, path) {
-  return trySh("git", ["show", `${sha}:${path}`], root);
-}
 function listFiles(root) {
   const tracked = sh("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root);
   return [...new Set(tracked.split("\x00").filter(Boolean).map(toPosix))].filter((p) => existsSync3(join3(root, p)));
@@ -297,7 +295,6 @@ import { parseSync } from "oxc-parser";
 import { ResolverFactory } from "oxc-resolver";
 var EMPTY_INFO = () => ({
   imports: [],
-  exports: [],
   usesCloudflareRuntime: false,
   usesWorkerEntry: false,
   unresolved: [],
@@ -342,7 +339,7 @@ function toRepoRel(ctx, abs) {
 function parseModule(ctx, file, text) {
   const info = EMPTY_INFO();
   const dir = join4(ctx.root, dirname3(file));
-  const importMap = new Map;
+  const importMap = new Set;
   const resolve = (spec) => {
     if (isBareRuntime(spec)) {
       info.usesCloudflareRuntime = true;
@@ -361,11 +358,8 @@ function parseModule(ctx, file, text) {
     }
     return toRepoRel(ctx, res.path);
   };
-  const addImport = (target, names) => {
-    const s = importMap.get(target) ?? new Set;
-    importMap.set(target, s);
-    for (const n of names)
-      s.add(n);
+  const addImport = (target) => {
+    importMap.add(target);
   };
   let result;
   try {
@@ -382,33 +376,14 @@ function parseModule(ctx, file, text) {
   for (const imp of mod.staticImports) {
     const spec = imp.moduleRequest.value;
     const target = resolve(spec);
-    if (!target)
-      continue;
-    const names = [];
-    for (const en of imp.entries) {
-      const kind = en.importName.kind;
-      if (kind === "Name")
-        names.push(en.importName.name ?? "*");
-      else if (kind === "Default")
-        names.push("default");
-      else
-        names.push("*");
-    }
-    addImport(target, names.length ? names : ["*"]);
+    if (target)
+      addImport(target);
   }
   for (const st of mod.staticExports) {
     for (const en of st.entries) {
-      const expKind = en.exportName.kind;
-      const impKind = en.importName.kind;
-      const name = expKind === "Default" ? "default" : en.exportName.name ?? "*";
-      if (en.moduleRequest) {
-        const from = resolve(en.moduleRequest.value);
-        info.exports.push({ name: impKind === "AllButDefault" ? "*" : name });
-        if (from)
-          addImport(from, impKind === "Name" ? [en.importName.name ?? name] : ["*"]);
-      } else if (expKind !== "None") {
-        info.exports.push({ name });
-      }
+      const from = en.moduleRequest ? resolve(en.moduleRequest.value) : null;
+      if (from)
+        addImport(from);
     }
   }
   for (const d of mod.dynamicImports) {
@@ -417,7 +392,7 @@ function parseModule(ctx, file, text) {
     if (m) {
       const target = m[2] ? resolve(m[2]) : null;
       if (target)
-        addImport(target, ["*"]);
+        addImport(target);
       continue;
     }
     dynamicTarget(info, file, raw);
@@ -428,15 +403,15 @@ function parseModule(ctx, file, text) {
       continue;
     const target = resolve(spec);
     if (target)
-      addImport(target, ["*"]);
+      addImport(target);
   }
   if (WORKER_ENTRY_RES.some((re) => re.test(text)))
     info.usesWorkerEntry = true;
   if (/['"]cloudflare:(?:test|workers)['"]/.test(text))
     info.usesCloudflareRuntime = true;
-  for (const [target, names] of importMap) {
+  for (const target of importMap) {
     if (target !== file)
-      info.imports.push({ target, names: [...names] });
+      info.imports.push({ target });
   }
   return info;
 }
@@ -549,37 +524,44 @@ function hasWranglerConfig(root) {
 }
 function findDeletedImporters(root, base, graph, deleted) {
   const out = new Set;
+  const cands = new Set;
+  const stems = new Set;
   for (const d of deleted) {
     const noExt = stripExt(d);
-    const cands = new Set([noExt]);
+    cands.add(noExt);
     if (posix2.basename(noExt) === "index")
       cands.add(posix2.dirname(noExt));
-    for (const [f, info] of graph.modules) {
-      for (const spec of info.unresolved) {
-        if (!spec.startsWith("."))
-          continue;
-        const t = posix2.normalize(posix2.join(posix2.dirname(f), spec));
-        if (cands.has(t) || cands.has(stripExt(t)))
-          out.add(f);
-      }
-    }
     let stem = posix2.basename(noExt);
     if (stem === "index")
       stem = posix2.basename(posix2.dirname(noExt));
-    if (!stem || stem === ".")
-      continue;
-    const grep = trySh("git", ["grep", "-l", "-F", stem, base, "--", "."], root);
-    if (!grep)
-      continue;
-    for (const line of grep.split(`
-`).filter(Boolean)) {
-      const path = line.slice(base.length + 1);
-      if (path === d || !graph.files.has(path))
+    if (stem && stem !== ".")
+      stems.add(stem);
+  }
+  for (const [f, info] of graph.modules) {
+    for (const spec of info.unresolved) {
+      if (!spec.startsWith("."))
         continue;
-      const baseText = showAt(root, base, path);
-      if (baseText?.includes(stem))
-        out.add(path);
+      const t = posix2.normalize(posix2.join(posix2.dirname(f), spec));
+      if (cands.has(t) || cands.has(stripExt(t)))
+        out.add(f);
     }
+  }
+  if (stems.size === 0)
+    return out;
+  const args = ["grep", "-l", "-F"];
+  for (const s of stems)
+    args.push("-e", s);
+  const grep = trySh("git", [...args, base, "--", "."], root);
+  if (!grep)
+    return out;
+  const del = new Set(deleted);
+  for (const line of grep.split(`
+`)) {
+    if (!line)
+      continue;
+    const path = line.slice(base.length + 1);
+    if (!del.has(path) && graph.files.has(path))
+      out.add(path);
   }
   return out;
 }
@@ -616,7 +598,7 @@ function buildPlan(opts) {
     if (!p.endsWith(".d.ts") || !existsSync5(join5(root, p)))
       continue;
     const info = graph.modules.get(p) ?? parseModule(ctx, p, readFileSync5(join5(root, p), "utf8"));
-    if (!info.isModule && info.imports.length === 0 && info.exports.length === 0) {
+    if (!info.isModule && info.imports.length === 0) {
       fullSweep.push(`ambient declaration ${p}`);
     }
   }
@@ -1540,7 +1522,7 @@ function findWranglerSecrets(name, text) {
     out.push(`${name}:${line}:1 vars.${key} looks like a plaintext secret; use \`wrangler secret put ${key}\``);
   };
   const lineOfKey = (key) => {
-    const i = text.search(new RegExp(`["']?${key}["']?\\s*[:=]`));
+    const i = text.search(new RegExp(`["']?${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?\\s*[:=]`));
     return i === -1 ? 1 : lineOf(text, i);
   };
   if (name.endsWith(".toml")) {
@@ -1801,7 +1783,8 @@ Options:
   -h, --help       Show help
   -V, --version    Show version
 `;
-var VALUE_FLAGS = new Set(["base", "repo", "timeout", "grace"]);
+var VALUE_FLAGS = new Set(["base", "repo", "timeout", "grace", "ref"]);
+var BOOL_FLAGS = new Set(["help", "version", "verbose", "json", "no-install"]);
 function parseArgs(argv) {
   const positional = [];
   const flags = new Map;
@@ -1809,12 +1792,12 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const [k, inline] = a.slice(2).split(/=(.*)/s, 2);
-      if (inline !== undefined)
-        flags.set(k, inline);
-      else if (VALUE_FLAGS.has(k))
-        flags.set(k, argv[++i] ?? "");
-      else
-        flags.set(k, true);
+      if (!VALUE_FLAGS.has(k) && !BOOL_FLAGS.has(k))
+        return { positional, flags, error: `unknown flag --${k}` };
+      const v = inline ?? (VALUE_FLAGS.has(k) ? argv[++i] : undefined);
+      if (VALUE_FLAGS.has(k) && (!v || v.startsWith("--")))
+        return { positional, flags, error: `--${k} needs a value` };
+      flags.set(k, v ?? true);
     } else if (a === "-h")
       flags.set("help", true);
     else if (a === "-v")
@@ -1838,7 +1821,11 @@ function version() {
   return "unknown";
 }
 async function main() {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const { positional, flags, error } = parseArgs(process.argv.slice(2));
+  if (error) {
+    console.error(`flaregate: ${error}`);
+    return 1;
+  }
   const [cmd, ...rest] = positional;
   if (flags.has("version")) {
     console.log(version());
