@@ -223,3 +223,45 @@ describe("worker classification", () => {
     expect(p.tests.bun).toEqual(["src/pure.test.ts"]);
   });
 });
+
+describe("non-source and dynamic edges", () => {
+  const app = (): Record<string, string> => ({
+    "tsconfig.json": TSCONFIG,
+    "src/db.ts": 'import sql from "./schema.sql";\nexport const db = sql;\n',
+    "src/schema.sql": "create table t (id int);\n",
+    "src/db.test.ts": 'import { db } from "./db.ts";\ndb;\n',
+    "src/other.test.ts": "export {};\n",
+  });
+
+  test("a changed imported asset (.sql) infects its importers' tests", () => {
+    const root = mkRepo(app());
+    write(root, "src/schema.sql", "create table t (id int, n int);\n");
+    const p = plan(root);
+    expect(p.tests.bun).toEqual(["src/db.test.ts"]);
+  });
+
+  test("template-literal dynamic import links the files it can load", () => {
+    const root = mkRepo({
+      "tsconfig.json": TSCONFIG,
+      "src/h/a.ts": "export const a = 1;\n",
+      "src/h/b.ts": "export const b = 1;\n",
+      "src/load.ts": `export const load = (n: string) => import(\`./h/\${n}.ts\`);\n`,
+      "src/load.test.ts": 'import { load } from "./load.ts";\nload;\n',
+      "src/other.test.ts": "export {};\n",
+    });
+    write(root, "src/h/a.ts", "export const a = 2;\n");
+    expect(plan(root).tests.bun).toEqual(["src/load.test.ts"]);
+  });
+
+  test("a fully dynamic import taints its file on any change", () => {
+    const root = mkRepo({
+      "tsconfig.json": TSCONFIG,
+      "src/plug.ts": "export const plug = (s: string) => import(s);\n",
+      "src/plug.test.ts": 'import { plug } from "./plug.ts";\nplug;\n',
+      "src/lone.ts": "export const lone = 1;\n",
+      "src/other.test.ts": "export {};\n",
+    });
+    write(root, "src/lone.ts", "export const lone = 2;\n");
+    expect(plan(root).tests.bun).toEqual(["src/plug.test.ts"]);
+  });
+});

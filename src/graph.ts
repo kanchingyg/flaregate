@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { parseSync } from "oxc-parser";
 import { ResolverFactory } from "oxc-resolver";
 import type { FlaregateConfig } from "./config.ts";
@@ -33,6 +33,10 @@ export interface ModuleInfo {
   unresolved: string[];
   /** True if the file has import/export syntax. */
   isModule: boolean;
+  /** `import(`./dir/pre${x}.ext`)`: any file in `dir` named `pre*ext` may be loaded. */
+  dynamicGlobs: { dir: string; prefix: string; suffix: string }[];
+  /** A dynamic import with no static local part: its target is unknowable. */
+  dynamicOpaque: boolean;
 }
 
 export interface Graph {
@@ -56,6 +60,8 @@ const EMPTY_INFO = (): ModuleInfo => ({
   usesWorkerEntry: false,
   unresolved: [],
   isModule: false,
+  dynamicGlobs: [],
+  dynamicOpaque: false,
 });
 
 export function makeParseCtx(root: string): ParseCtx {
@@ -216,9 +222,12 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
   for (const d of mod.dynamicImports) {
     const raw = text.slice(d.moduleRequest.start, d.moduleRequest.end).trim();
     const m = /^(['"`])([^'"`$]*)\1$/.exec(raw);
-    if (!m?.[2]) continue;
-    const target = resolve(m[2]);
-    if (target) addImport(target, ["*"]);
+    if (m) {
+      const target = m[2] ? resolve(m[2]) : null;
+      if (target) addImport(target, ["*"]);
+      continue;
+    }
+    dynamicTarget(info, file, raw);
   }
   for (const m of text.matchAll(REQUIRE_RE)) {
     const spec = m[1];
@@ -236,9 +245,27 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
   return info;
 }
 
-export function sourceFiles(root: string, config: FlaregateConfig): string[] {
+/** Records a dynamic import whose specifier is not a plain string literal. */
+function dynamicTarget(info: ModuleInfo, file: string, raw: string): void {
+  const prefix = /^`([^`]*?)\$\{/.exec(raw)?.[1] ?? "";
+  const suffix = /\}([^`}]*)`$/.exec(raw)?.[1] ?? "";
+  if (prefix && !prefix.startsWith(".") && !prefix.startsWith("/") && /^[\w@-]/.test(prefix)) {
+    return; // a bare package name: nothing in the repo to track
+  }
+  const slash = prefix.lastIndexOf("/");
+  if (prefix.startsWith(".") && slash >= 0) {
+    const dir = posix.normalize(posix.join(posix.dirname(file), prefix.slice(0, slash)));
+    info.dynamicGlobs.push({ dir, prefix: prefix.slice(slash + 1), suffix });
+  } else info.dynamicOpaque = true;
+}
+
+export function sourceFiles(
+  root: string,
+  config: FlaregateConfig,
+  all = listFiles(root),
+): string[] {
   const globs = config.sources.map(globToRegExp);
-  return listFiles(root).filter((p) => {
+  return all.filter((p) => {
     const parts = p.split("/");
     if (parts.some((s) => s === "node_modules" || (s.startsWith(".") && s !== "." && s !== ".."))) {
       return false;
@@ -249,7 +276,8 @@ export function sourceFiles(root: string, config: FlaregateConfig): string[] {
 
 export function buildGraph(root: string, config: FlaregateConfig): { graph: Graph; ctx: ParseCtx } {
   const ctx = makeParseCtx(root);
-  const files = new Set(sourceFiles(root, config));
+  const allFiles = listFiles(root);
+  const files = new Set(sourceFiles(root, config, allFiles));
   const forward = new Map<string, Set<string>>();
   const reverse = new Map<string, Set<string>>();
   const modules = new Map<string, ModuleInfo>();
@@ -266,10 +294,22 @@ export function buildGraph(root: string, config: FlaregateConfig): { graph: Grap
     }
     const info = text ? parseModule(ctx, f, text) : EMPTY_INFO();
     modules.set(f, info);
-    for (const imp of info.imports) {
-      if (!files.has(imp.target)) continue;
-      forward.get(f)?.add(imp.target);
-      reverse.get(imp.target)?.add(f);
+    // Edges also go to imported non-source files (.sql, .json, ...): they are nodes too.
+    const link = (target: string): void => {
+      if (target === f) return;
+      forward.get(f)?.add(target);
+      const rev = reverse.get(target) ?? new Set<string>();
+      reverse.set(target, rev);
+      rev.add(f);
+    };
+    for (const imp of info.imports) link(imp.target);
+    for (const g of info.dynamicGlobs) {
+      for (const t of allFiles) {
+        const name = posix.basename(t);
+        if (posix.dirname(t) === g.dir && name.startsWith(g.prefix) && name.endsWith(g.suffix)) {
+          link(t);
+        }
+      }
     }
   }
   return { graph: { root, files, forward, reverse, modules }, ctx };

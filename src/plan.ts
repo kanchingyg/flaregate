@@ -253,7 +253,11 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   for (const f of deletedImporters) interactions.add(f);
 
   // Reverse-only cone.
-  const seeds = [...affected].filter((p) => graph.files.has(p));
+  const seeds = [...affected].filter((p) => graph.reverse.has(p));
+  // A dynamic import with an unknowable target could load anything that changed.
+  if (affected.size > 0) {
+    for (const [f, info] of graph.modules) if (info.dynamicOpaque) seeds.push(f);
+  }
   for (const f of deletedImporters) seeds.push(f);
   const cone = closure(seeds, graph.reverse);
 
