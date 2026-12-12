@@ -142,4 +142,16 @@ describe("package manager detection", () => {
     });
     expect(detectPackageManager(root)).toBe("pnpm");
   });
+
+  test("bun repos trust flaregate so its prepare build runs", () => {
+    const root = mkRepo({ "package.json": "{}\n", "bun.lock": "" });
+    runInit(root, { install: false });
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.trustedDependencies).toEqual(["flaregate"]);
+    const npmRoot = mkRepo({ "package.json": "{}\n" });
+    runInit(npmRoot, { install: false });
+    expect(
+      JSON.parse(readFileSync(join(npmRoot, "package.json"), "utf8")).trustedDependencies,
+    ).toBeUndefined();
+  });
 });

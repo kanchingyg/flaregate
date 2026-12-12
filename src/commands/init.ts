@@ -195,6 +195,15 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       }
     }
     pkg.scripts = scripts;
+    // Bun skips dependency lifecycle scripts unless trusted; flaregate's `prepare` builds dist/.
+    const trust =
+      detectPackageManager(root) === "bun" &&
+      !(Array.isArray(pkg.trustedDependencies) && pkg.trustedDependencies.includes("flaregate"));
+    if (trust)
+      pkg.trustedDependencies = [
+        ...(Array.isArray(pkg.trustedDependencies) ? pkg.trustedDependencies : []),
+        "flaregate",
+      ];
     writeJsonIfChanged(pkgPath, before, pkg, detectIndent(text));
     add(
       added.length ? "done" : "skipped",
@@ -202,6 +211,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         ? `package.json scripts added: ${added.join(", ")}`
         : "package.json scripts already present",
     );
+    if (trust) add("done", "package.json trustedDependencies: flaregate (so bun runs its build)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
   }
