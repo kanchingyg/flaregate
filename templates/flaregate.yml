@@ -1,0 +1,19 @@
+# flaregate ship on every push and pull request. Runs in GitHub Actions only:
+# the Workers Builds deploy never installs, builds or runs flaregate.
+name: flaregate
+on:
+  push:
+  pull_request:
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: npm run ship

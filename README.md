@@ -8,11 +8,13 @@ A blast-radius test gate for Cloudflare Workers repos written by AI agents. Afte
 npx github:kanchingyg/flaregate init      # or: bunx github:kanchingyg/flaregate init
 ```
 
-`init` runs in a git repo with a `package.json`. It adds scripts, devDependencies (installed with the repo's package manager: `packageManager` in `package.json`, else `bun.lock`/`bun.lockb` → `bun add -d`, `pnpm-lock.yaml` → `pnpm add -D`, `yarn.lock` → `yarn add -D`, otherwise `npm install -D`), `biome.json` (ignoring the generated `worker-configuration.d.ts`), `vitest.config.ts` (only once the repo has Worker tests; it has no `include` filter, flaregate passes the files), the Claude Code stop hook, `scripts/ci-gate.mjs` (an existing non-flaregate gate is left alone), and an agent-contract block in `AGENTS.md` between `<!-- flaregate:begin -->` / `<!-- flaregate:end -->`, replaced in place on every run (that is the only copy of the rules: if you use `CLAUDE.md`, have it `@AGENTS.md`). There is no `pre-push` hook: `ship` runs in CI through `ci-gate.mjs`. Every modified file is first copied to `<file>.bak` (and `*.bak` is gitignored), JSON is merged rather than replaced, and running it twice changes nothing.
+`init` runs in a git repo with a `package.json`. It adds scripts, devDependencies for the tools flaregate drives (`typescript`, `@biomejs/biome`, `wrangler`, `vitest`, `@cloudflare/vitest-plugin`; installed with the repo's package manager: `packageManager` in `package.json`, else `bun.lock`/`bun.lockb` → `bun add -d`, `pnpm-lock.yaml` → `pnpm add -D`, `yarn.lock` → `yarn add -D`, otherwise `npm install -D`), `biome.json` (ignoring the generated `worker-configuration.d.ts`; baselined on an existing repo, see below), `vitest.config.ts` (only once the repo has Worker tests; it has no `include` filter, flaregate passes the files), the Claude Code stop hook, `.github/workflows/flaregate.yml` (runs `ship` on every push and pull request), and an agent-contract block in `AGENTS.md` between `<!-- flaregate:begin -->` / `<!-- flaregate:end -->`, replaced in place on every run (that is the only copy of the rules: if you use `CLAUDE.md`, have it `@AGENTS.md`). There is no `pre-push` hook. Every modified file is first copied to `<file>.bak` (and `*.bak` is gitignored), JSON is merged rather than replaced, and running it twice changes nothing.
 
-Flag: `--no-install`.
+Flags: `--no-install`, `--ref <sha>` (the flaregate commit to pin; default `main`).
 
-Installing from git (`npm i github:...`) builds `dist/` through the `prepare` script, which needs `bun` on `PATH`.
+**Dev only, never in a deploy build.** flaregate is not a dependency of your repo. `init` adds one script, `"flaregate": "npx -y github:kanchingyg/flaregate#<ref>"`, and `check` / `ship` / `verify` and the stop hook call it through `npm run -s flaregate -- …`. So `npm ci` (or `npm ci --omit=dev`) on Workers Builds never fetches, builds or runs flaregate, and nothing of flaregate goes into the Workers Builds build command: `ship` runs locally and in GitHub Actions. `dist/` is committed, so the npx install needs no build step and no `bun`; the first run downloads it (a few seconds), later runs reuse npm's cache (about 0.7 s of npx overhead with a commit SHA). Pin a commit SHA, not a branch: re-run `npm run flaregate -- init --no-install --ref <sha>` to move. Re-running `init` also migrates an older install: it removes the `flaregate` devDependency and `trustedDependencies` entry, re-pins the scripts it wrote and replaces the old `npx --no-install flaregate hook stop` hook. If an older `scripts/ci-gate.mjs` runs flaregate on Workers Builds, delete it and drop it from the build command.
+
+Working on flaregate itself: rebuild with `bun run build` and commit `dist/` together with the `src/` change.
 
 **One Worker per repo.** flaregate treats the repo root as the Worker (one wrangler config, `tsconfig.json` and `package.json`). Every command resolves the git root, even when run from a subfolder, so a repo with several Workers is not supported.
 
@@ -96,13 +98,13 @@ Optional `flaregate.config.json` (or a `"flaregate"` key in `package.json`). Key
 
 ## Environment
 
-- `WORKERS_CI=1` (set by Workers Builds): `ship` skips the dry-run and the devlog entry. `scripts/ci-gate.mjs` is a no-op elsewhere.
+- `WORKERS_CI=1` (set by Workers Builds): `ship` skips the dry-run and the devlog entry (only relevant if you run it there yourself; `init` no longer wires that).
 - `FLAREGATE_REPO`: default repo for `verify`.
 - `FLAREGATE_DISABLE=1`: every Claude hook exits 0 immediately (kill switch). The stop hook fails open: an internal flaregate error, or a missing `tsc`/`biome`/`vitest`, prints one line and exits 0, so it can never brick a session. Only a real check failure blocks, by printing `{"decision":"block","reason":…}` and exiting 0 (more reliable than exit 2). It re-runs on every stop, including after `stop_hook_active`, and blocks at most 3 times in a row (counted in `.cache/flaregate/stop-blocks`, reset on a pass or a clean working tree); the 4th stop is let through so an edit-stop loop can't run forever.
 
 ## Adopting on an existing repo
 
-Run `flaregate check` (it formats changed files with `biome --write`) or `biome check --write .` yourself for a first formatting pass. Formatting can't fix lint-rule violations: after the first `ship`, expect a one-time lint backlog (on a 950-file repo: 66 errors, 543 warnings; only errors fail). Clear the errors, or tune `biome.json`, before relying on `ship` in CI.
+When `init` creates `biome.json` in a repo that already has code and Biome is installed, it runs `biome check` once and writes a **baseline**: if any file is unformatted it turns the formatter and import sorting off (so `check --write` never rewrites a whole file for a one-line edit), and it turns off every lint rule that already has an error. `ship` then passes on the code as it is, and every other rule (warnings included) still applies to new code. On a 1,200-file repo that had never used Biome this was 896 format and 436 import-order errors plus 13 violated rules. To tighten later, format the repo in one isolated commit (`biome check --write .`), remove `formatter.enabled: false` / `assist.enabled: false`, and re-enable rules one at a time. A repo that already has a `biome.json` is never baselined.
 
 ## Optional tools
 

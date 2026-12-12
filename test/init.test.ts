@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { detectPackageManager, runInit } from "../src/commands/init.ts";
+import { applyBaseline, detectPackageManager, runInit } from "../src/commands/init.ts";
 import { cleanup, git, mkRepo, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -49,7 +49,9 @@ describe("init", () => {
 
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
-    expect(pkg.scripts.ship).toBe("flaregate ship");
+    expect(pkg.scripts.ship).toBe("npm run -s flaregate -- ship");
+    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#main");
+    expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
     expect(existsSync(join(root, "package.json.bak"))).toBe(true);
 
@@ -65,7 +67,11 @@ describe("init", () => {
     expect(vitestCfg).toContain('"./wrangler.jsonc"');
     // Files routed to vitest (e.g. test/b.test.ts importing cloudflare:*) must not be filtered out.
     expect(vitestCfg).not.toMatch(/include\s*:/);
-    expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(true);
+    // ship runs in GitHub Actions, never inside the Workers Builds deploy.
+    expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(false);
+    expect(readFileSync(join(root, ".github/workflows/flaregate.yml"), "utf8")).toContain(
+      "npm run ship",
+    );
     expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(false);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:begin -->");
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("hello");
@@ -143,15 +149,53 @@ describe("package manager detection", () => {
     expect(detectPackageManager(root)).toBe("pnpm");
   });
 
-  test("bun repos trust flaregate so its prepare build runs", () => {
-    const root = mkRepo({ "package.json": "{}\n", "bun.lock": "" });
-    runInit(root, { install: false });
+  test("migrates an old devDependency install to the pinned npx runner", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({
+        scripts: { check: "flaregate check", lint: "eslint ." },
+        devDependencies: { flaregate: "github:kanchingyg/flaregate", x: "1" },
+        trustedDependencies: ["flaregate"],
+      }),
+      ".claude/settings.json": JSON.stringify({
+        hooks: {
+          Stop: [
+            { hooks: [{ type: "command", command: "npx --no-install flaregate hook stop" }] },
+            { hooks: [{ type: "command", command: "node ux.mjs" }] },
+          ],
+        },
+      }),
+    });
+    runInit(root, { install: false, ref: "abc123" });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    expect(pkg.trustedDependencies).toEqual(["flaregate"]);
-    const npmRoot = mkRepo({ "package.json": "{}\n" });
-    runInit(npmRoot, { install: false });
-    expect(
-      JSON.parse(readFileSync(join(npmRoot, "package.json"), "utf8")).trustedDependencies,
-    ).toBeUndefined();
+    expect(pkg.devDependencies).toEqual({ x: "1" });
+    expect(pkg.trustedDependencies).toBeUndefined();
+    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#abc123");
+    expect(pkg.scripts.check).toBe("npm run -s flaregate -- check");
+    expect(pkg.scripts.lint).toBe("eslint .");
+    const cmds = JSON.parse(
+      readFileSync(join(root, ".claude/settings.json"), "utf8"),
+    ).hooks.Stop.flatMap((e: { hooks: { command: string }[] }) => e.hooks.map((h) => h.command));
+    expect(cmds).toEqual(["node ux.mjs", "npm run -s flaregate -- hook stop"]);
+    runInit(root, { install: false, ref: "def456" });
+    expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
+      "npx -y github:kanchingyg/flaregate#def456",
+    );
+  });
+
+  test("baseline turns off the formatter and violated rules only", () => {
+    const cfg = applyBaseline(
+      { linter: { rules: { nursery: { noFloatingPromises: "error" } } } },
+      { format: true, rules: ["lint/a11y/noSvgWithoutTitle", "lint/nursery/noFoo"] },
+    );
+    expect(cfg).toEqual({
+      linter: {
+        rules: {
+          nursery: { noFloatingPromises: "error", noFoo: "off" },
+          a11y: { noSvgWithoutTitle: "off" },
+        },
+      },
+      formatter: { enabled: false },
+      assist: { enabled: false },
+    });
   });
 });

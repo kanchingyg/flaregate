@@ -15,7 +15,13 @@ import { parseJsonc } from "../util.ts";
 
 export interface InitOpts {
   install: boolean;
+  /** Git ref (commit SHA recommended) flaregate is pinned to in scripts and the hook. */
+  ref?: string;
 }
+
+export const REPO_SPEC = "github:kanchingyg/flaregate";
+/** flaregate is never a dependency: it runs through a pinned `npx`, so deploy builds never fetch it. */
+export const runner = (ref = "main"): string => `npx -y ${REPO_SPEC}#${ref}`;
 
 export interface InitItem {
   status: "done" | "skipped" | "note";
@@ -86,14 +92,15 @@ function writeJsonIfChanged(
   return true;
 }
 
-const SCRIPTS: Record<string, string> = {
-  check: "flaregate check",
-  ship: "flaregate ship",
-  verify: "flaregate verify",
+const scriptsFor = (ref?: string): Record<string, string> => ({
+  flaregate: runner(ref),
+  check: "npm run -s flaregate -- check",
+  ship: "npm run -s flaregate -- ship",
+  verify: "npm run -s flaregate -- verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
   "test:worker": "vitest run .worker.",
-};
+});
 
 const DEV_DEPS = [
   { name: "typescript", spec: "typescript@7" },
@@ -101,8 +108,6 @@ const DEV_DEPS = [
   { name: "wrangler", spec: "wrangler" },
   { name: "vitest", spec: "vitest@5" },
   { name: "@cloudflare/vitest-plugin", spec: "@cloudflare/vitest-plugin" },
-  // Not on npm yet: install from GitHub (its `prepare` builds dist/ with bun).
-  { name: "flaregate", spec: "github:kanchingyg/flaregate" },
 ];
 
 export type PackageManager = "bun" | "pnpm" | "yarn" | "npm";
@@ -132,7 +137,9 @@ export function detectPackageManager(root: string): PackageManager {
   return "npm";
 }
 
-export const CLAUDE_STOP = "npx --no-install flaregate hook stop";
+export const CLAUDE_STOP = "npm run -s flaregate -- hook stop";
+/** Hook commands written by older inits; replaced on re-run. */
+const LEGACY_STOP = ["npx --no-install flaregate hook stop"];
 
 function hasHook(list: unknown, command: string): boolean {
   if (!Array.isArray(list)) return false;
@@ -170,6 +177,50 @@ export function upsertBlock(
   return writeSafe(file, next);
 }
 
+export interface Baseline {
+  format: boolean;
+  rules: string[];
+}
+
+/** Error categories `biome check` reports on the repo as it is, or null if Biome isn't installed or all is clean. */
+export function biomeBaseline(root: string): Baseline | null {
+  const bin = join(root, "node_modules", "@biomejs", "biome", "bin", "biome");
+  if (!existsSync(bin)) return null;
+  const r = spawnSync(
+    process.execPath,
+    [bin, "check", "--reporter=json", "--max-diagnostics=none", "."],
+    { cwd: root, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 },
+  );
+  let diags: { severity?: string; category?: string }[];
+  try {
+    diags = (JSON.parse(r.stdout) as { diagnostics: typeof diags }).diagnostics;
+  } catch {
+    return null;
+  }
+  const errs = new Set(diags.filter((d) => d.severity === "error").map((d) => d.category ?? ""));
+  const format = errs.has("format") || [...errs].some((c) => c.startsWith("assist/"));
+  const rules = [...errs]
+    .filter((c) => /^lint\/\w+\/\w+$/.test(c))
+    .sort((a, b) => a.localeCompare(b));
+  return format || rules.length ? { format, rules } : null;
+}
+
+export function applyBaseline(
+  cfg: Record<string, unknown>,
+  base: Baseline,
+): Record<string, unknown> {
+  if (base.format) {
+    ensureObj(cfg, "formatter").enabled = false;
+    ensureObj(cfg, "assist").enabled = false;
+  }
+  const rules = ensureObj(ensureObj(cfg, "linter"), "rules");
+  for (const cat of base.rules) {
+    const [, group, rule] = cat.split("/") as [string, string, string];
+    ensureObj(rules, group)[rule] = "off";
+  }
+  return cfg;
+}
+
 export function runInit(root: string, opts: InitOpts): InitItem[] {
   const items: InitItem[] = [];
   const add = (status: InitItem["status"], text: string): void => {
@@ -186,8 +237,18 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const scripts = isObj(pkg.scripts) ? pkg.scripts : {};
     const added: string[] = [];
     const kept: string[] = [];
-    for (const [k, v] of Object.entries(SCRIPTS)) {
-      if (k in scripts) {
+    for (const [k, v] of Object.entries(scriptsFor(opts.ref))) {
+      // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` needed the old devDependency).
+      const ours =
+        k in scripts &&
+        typeof scripts[k] === "string" &&
+        (k === "flaregate"
+          ? (scripts[k] as string).startsWith(`npx -y ${REPO_SPEC}`)
+          : /^flaregate /.test(scripts[k] as string));
+      if (ours && scripts[k] !== v) {
+        scripts[k] = v;
+        added.push(k);
+      } else if (k in scripts) {
         if (scripts[k] !== v) kept.push(k);
       } else {
         scripts[k] = v;
@@ -195,15 +256,22 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       }
     }
     pkg.scripts = scripts;
-    // Bun skips dependency lifecycle scripts unless trusted; flaregate's `prepare` builds dist/.
-    const trust =
-      detectPackageManager(root) === "bun" &&
-      !(Array.isArray(pkg.trustedDependencies) && pkg.trustedDependencies.includes("flaregate"));
-    if (trust)
-      pkg.trustedDependencies = [
-        ...(Array.isArray(pkg.trustedDependencies) ? pkg.trustedDependencies : []),
-        "flaregate",
-      ];
+    // Older inits made flaregate a devDependency: drop it so `npm ci` in a deploy build never fetches it.
+    let dropped = false;
+    for (const key of ["devDependencies", "dependencies"]) {
+      const deps = pkg[key];
+      if (isObj(deps) && "flaregate" in deps && pkg.name !== "flaregate") {
+        delete deps.flaregate;
+        dropped = true;
+      }
+    }
+    const trusted = pkg.trustedDependencies;
+    if (Array.isArray(trusted) && trusted.includes("flaregate")) {
+      const rest = trusted.filter((d) => d !== "flaregate");
+      if (rest.length) pkg.trustedDependencies = rest;
+      else delete pkg.trustedDependencies;
+      dropped = true;
+    }
     writeJsonIfChanged(pkgPath, before, pkg, detectIndent(text));
     add(
       added.length ? "done" : "skipped",
@@ -211,7 +279,8 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         ? `package.json scripts added: ${added.join(", ")}`
         : "package.json scripts already present",
     );
-    if (trust) add("done", "package.json trustedDependencies: flaregate (so bun runs its build)");
+    if (dropped)
+      add("done", "package.json: removed the flaregate dependency (it now runs via npx)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
   }
@@ -272,6 +341,15 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     if (!existsSync(file)) {
       writeFileSync(file, tpl);
       add("done", "biome.json created from template");
+      // A repo that never used Biome: baseline it so `ship` passes and `check` never rewrites whole files.
+      const base = biomeBaseline(root);
+      if (base) {
+        writeFileSync(file, `${JSON.stringify(applyBaseline(parseJsonc(tpl), base), null, 2)}\n`);
+        add(
+          "done",
+          `biome.json baseline for existing code: ${base.format ? "formatter and import sorting off, " : ""}${base.rules.length} violated lint rule(s) off`,
+        );
+      }
     } else {
       const text = readFileSync(file, "utf8");
       const cur = parseJsonc<Record<string, unknown>>(text);
@@ -329,7 +407,9 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const cur = parseJsonc<Record<string, unknown>>(text);
     const next = structuredClone(cur);
     const hooks = ensureObj(next, "hooks");
-    const stop = Array.isArray(hooks.Stop) ? hooks.Stop : [];
+    const stop = (Array.isArray(hooks.Stop) ? hooks.Stop : []).filter(
+      (e) => !LEGACY_STOP.some((c) => hasHook([e], c)),
+    );
     if (!hasHook(stop, CLAUDE_STOP))
       // Claude's default hook timeout is 60s; a cold full tsc + tests can exceed that.
       stop.push({ hooks: [{ type: "command", command: CLAUDE_STOP, timeout: 600 }] });
@@ -343,23 +423,17 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     );
   }
 
-  // 6. ci-gate
+  // 6. GitHub workflow: `ship` runs in GitHub Actions, never inside the Workers Builds deploy.
   {
+    const wf = join(root, ".github", "workflows", "flaregate.yml");
+    const r = writeSafe(wf, readTemplate("flaregate.yml"));
+    add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
     const gate = join(root, "scripts", "ci-gate.mjs");
-    if (existsSync(gate) && !readFileSync(gate, "utf8").includes("flaregate")) {
-      // The repo already has its own Workers Builds gate: never replace it.
+    if (existsSync(gate) && readFileSync(gate, "utf8").includes("flaregate"))
       add(
         "note",
-        "scripts/ci-gate.mjs exists and isn't flaregate's: left as is. Add `npx --no-install flaregate ship` to it.",
+        "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (ship now runs in GitHub Actions)",
       );
-    } else {
-      const r = writeSafe(gate, readTemplate("ci-gate.mjs"));
-      add(r === "unchanged" ? "skipped" : "done", `scripts/ci-gate.mjs ${r}`);
-    }
-    add(
-      "note",
-      "Set the Workers Builds build command to: node scripts/ci-gate.mjs (or chain it before your deploy command).",
-    );
   }
 
   // 7. Agent docs: one copy, in AGENTS.md (CLAUDE.md files usually `@AGENTS.md` it).

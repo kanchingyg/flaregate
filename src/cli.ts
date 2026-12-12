@@ -15,7 +15,7 @@ const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
 Usage: flaregate <command> [options]
 
 Commands:
-  init [--no-install]                        Set up scripts, hook, biome, docs in this repo
+  init [--no-install] [--ref <sha>]          Set up scripts (pinned npx), hook, biome, workflow, docs
   check [--base <ref>]                       Lint, typecheck and test only the infected files
   ship                                       Full gate: ci lint, tsc, all tests, dry-run deploy
   verify [sha] [--repo o/r] [--timeout s] [--grace s]
@@ -108,7 +108,10 @@ async function main(): Promise<number> {
   const baseOpt = base ? { base } : {};
   switch (cmd) {
     case "init":
-      return initCommand(root, { install: !flags.has("no-install") });
+      return initCommand(root, {
+        install: !flags.has("no-install"),
+        ...(str(flags.get("ref")) ? { ref: str(flags.get("ref")) as string } : {}),
+      });
     case "check":
       return checkCommand(root, { ...baseOpt, mode });
     case "ship":
