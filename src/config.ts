@@ -23,19 +23,16 @@ export const DEFAULT_CONFIG: FlaregateConfig = {
   sources: ["**/*.{ts,tsx,mts,cts,js,mjs,jsx}"],
   tests: ["**/*.{test,spec}.{ts,tsx,mts,js,mjs}"],
   workerTests: ["**/*.worker.{test,spec}.{ts,tsx,mts,js,mjs}"],
+  // `**/` also matches the repo root, so nested Worker packages are covered too.
   fullSweep: [
-    "wrangler.{json,jsonc,toml}",
     "**/wrangler.{json,jsonc,toml}",
-    "worker-configuration.d.ts",
-    "tsconfig*.json",
+    "**/worker-configuration.d.ts",
     "**/tsconfig*.json",
-    "package.json",
-    "package-lock.json",
-    "bun.lock",
-    "bun.lockb",
-    ".dev.vars*",
-    "vitest.config.*",
-    "bunfig.toml",
+    "**/package.json",
+    "**/{package-lock.json,bun.lock,bun.lockb,pnpm-lock.yaml,yarn.lock}",
+    "**/.dev.vars*",
+    "**/vitest.config.*",
+    "**/bunfig.toml",
     "**/env.d.ts",
     "**/types/env.ts",
     "**/middleware/index.ts",
@@ -55,9 +52,23 @@ export function loadConfig(repoRoot: string): FlaregateConfig {
   else {
     const pkgPath = join(repoRoot, "package.json");
     if (existsSync(pkgPath)) {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { flaregate?: Partial<FlaregateConfig> };
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+        flaregate?: Partial<FlaregateConfig>;
+      };
       user = pkg.flaregate ?? {};
     }
   }
-  return { ...DEFAULT_CONFIG, ...user };
+  // Trigger lists extend the defaults (so adding one glob keeps the built-in triggers);
+  // file-selection lists (sources, tests) replace them.
+  const extend = (k: "fullSweep" | "routeRegistry" | "migrations" | "workerTests") => [
+    ...new Set([...DEFAULT_CONFIG[k], ...(user[k] ?? [])]),
+  ];
+  return {
+    ...DEFAULT_CONFIG,
+    ...user,
+    fullSweep: extend("fullSweep"),
+    routeRegistry: extend("routeRegistry"),
+    migrations: extend("migrations"),
+    workerTests: extend("workerTests"),
+  };
 }

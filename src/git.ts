@@ -49,6 +49,9 @@ export function resolveBaseline(root: string, explicit?: string): Baseline {
     const mb = trySh("git", ["merge-base", "HEAD", ref], root)?.trim();
     if (mb && mb !== headSha(root)) return { sha: mb, source: "merge-base" };
   }
+  // In CI a fresh clone has no last-green and HEAD usually equals origin/main, so HEAD~1
+  // would miss earlier commits of a multi-commit push. Diff against nothing (= check everything).
+  if (process.env.CI || process.env.WORKERS_CI) return { sha: EMPTY_TREE, source: "empty" };
   const prev = trySh("git", ["rev-parse", "HEAD~1"], root)?.trim();
   if (prev) return { sha: prev, source: "head~1" };
   return { sha: EMPTY_TREE, source: "empty" };
@@ -92,12 +95,22 @@ export interface FileHunks {
 
 /** Line-level hunks baseline → working tree, keyed by new path. */
 export function diffHunks(root: string, base: string): Map<string, FileHunks> {
-  const text = sh("git", ["diff", "-U0", "--no-color", "-M", base], root);
+  const text = sh(
+    "git",
+    ["-c", "core.quotepath=false", "diff", "-U0", "--no-color", "-M", base],
+    root,
+  );
+  // Deleted files have no new side (handled as `deleted` by the planner); untracked files
+  // aren't in git diff (the planner treats every export of a new file as touched).
   const map = new Map<string, FileHunks>();
   let cur: FileHunks | null = null;
   for (const line of text.split("\n")) {
     if (line.startsWith("+++ ")) {
-      const p = line.slice(4).trim();
+      // Git still C-quotes paths with tabs, quotes or backslashes: "b/odd\tname.ts".
+      const p = line
+        .slice(4)
+        .trim()
+        .replace(/^"(.*)"$/, "$1");
       if (p === "/dev/null") cur = null;
       else {
         cur = { added: [], removed: [] };

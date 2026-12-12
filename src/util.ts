@@ -39,7 +39,10 @@ export function run(
   const start = performance.now();
   return new Promise((resolve) => {
     let output = "";
-    const child = spawn(cmd, args, { ...opts, env: { ...process.env, FORCE_COLOR: "0", ...opts.env } });
+    const child = spawn(cmd, args, {
+      ...opts,
+      env: { ...process.env, FORCE_COLOR: "0", ...opts.env },
+    });
     child.stdout?.on("data", (d) => {
       output += d;
     });
@@ -78,7 +81,9 @@ export function resolveBin(repoRoot: string, pkg: string, bin?: string): string 
     if (!existsSync(direct)) return null;
     pkgJsonPath = direct;
   }
-  const meta = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { bin?: string | Record<string, string> };
+  const meta = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
+    bin?: string | Record<string, string>;
+  };
   const rel =
     typeof meta.bin === "string" ? meta.bin : meta.bin?.[bin ?? pkg.split("/").pop() ?? pkg];
   return rel ? join(dirname(pkgJsonPath), rel) : null;
@@ -103,7 +108,19 @@ export function parseJsonc<T = unknown>(text: string): T {
       } else if (c === '"') inStr = false;
       continue;
     }
-    if (c === '"') {
+    if (c === ",") {
+      // Drop trailing commas here, outside strings, so `",}"` inside a value survives.
+      let j = i + 1;
+      // Skip whitespace and comments: `[1, // last\n]` still has a trailing comma.
+      for (;;) {
+        while (j < text.length && /\s/.test(text[j] as string)) j++;
+        if (text.startsWith("//", j)) while (j < text.length && text[j] !== "\n") j++;
+        else if (text.startsWith("/*", j)) j = text.indexOf("*/", j + 2) + 2 || text.length;
+        else break;
+      }
+      if (text[j] === "}" || text[j] === "]") continue;
+      out += c;
+    } else if (c === '"') {
       inStr = true;
       out += c;
     } else if (c === "/" && n === "/") {
@@ -115,7 +132,7 @@ export function parseJsonc<T = unknown>(text: string): T {
       i++;
     } else out += c;
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1")) as T;
+  return JSON.parse(out) as T;
 }
 
 export function globToRegExp(glob: string): RegExp {
@@ -141,4 +158,5 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${re}$`);
 }
 
-export const matchesAny = (path: string, globs: RegExp[]): boolean => globs.some((g) => g.test(path));
+export const matchesAny = (path: string, globs: RegExp[]): boolean =>
+  globs.some((g) => g.test(path));

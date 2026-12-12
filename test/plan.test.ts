@@ -1,0 +1,225 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { cleanup, commitAll, mkRepo, plan, TSCONFIG, write } from "./helpers.ts";
+
+afterAll(cleanup);
+
+const base = (): Record<string, string> => ({
+  "tsconfig.json": TSCONFIG,
+  "src/leaf.ts": "export const leaf = 1;\n",
+  "src/dep.ts": "export const dep = 1;\n",
+  "src/mid.ts":
+    'import { leaf } from "./leaf.ts";\nimport { dep } from "./dep.ts";\nexport const mid = leaf + dep;\n',
+  "src/sibling.ts": 'import { dep } from "./dep.ts";\nexport const sib = dep;\n',
+  "src/mid.test.ts": 'import { mid } from "./mid.ts";\nmid;\n',
+  "src/sibling.test.ts": 'import { sib } from "./sibling.ts";\nsib;\n',
+  "src/dep.test.ts": 'import { dep } from "./dep.ts";\ndep;\n',
+});
+
+describe("cone", () => {
+  test("reverse-only: importers and tests, not siblings or own deps", () => {
+    const root = mkRepo(base());
+    write(root, "src/leaf.ts", "export const leaf = 2;\n");
+    const p = plan(root);
+    expect(p.mode).toBe("infected");
+    expect(p.cone).toEqual(["src/leaf.ts", "src/mid.test.ts", "src/mid.ts"]);
+    expect(p.tests.bun).toEqual(["src/mid.test.ts"]);
+    expect(p.cone).not.toContain("src/dep.ts");
+    expect(p.cone).not.toContain("src/sibling.ts");
+  });
+
+  test("changing a mid file does not walk forward to its deps", () => {
+    const root = mkRepo(base());
+    write(
+      root,
+      "src/mid.ts",
+      'import { leaf } from "./leaf.ts";\nimport { dep } from "./dep.ts";\nexport const mid = leaf + dep + 1;\n',
+    );
+    const p = plan(root);
+    expect(p.cone).not.toContain("src/leaf.ts");
+    expect(p.tests.bun).toEqual(["src/mid.test.ts"]);
+  });
+
+  test("untracked files are picked up", () => {
+    const root = mkRepo(base());
+    write(root, "src/new.ts", 'import { leaf } from "./leaf.ts";\nexport const n = leaf;\n');
+    write(root, "src/new.test.ts", 'import { n } from "./new.ts";\nn;\n');
+    const p = plan(root);
+    expect(p.affected).toContain("src/new.ts");
+    expect(p.tests.bun).toContain("src/new.test.ts");
+  });
+
+  test("colocated test of a changed file is infected even without an import edge", () => {
+    const root = mkRepo({
+      ...base(),
+      "src/solo.ts": "export const solo = 1;\n",
+      "test/solo.test.ts": "export {};\n",
+    });
+    write(root, "src/solo.ts", "export const solo = 2;\n");
+    expect(plan(root).tests.bun).toContain("test/solo.test.ts");
+  });
+});
+
+describe("resolution", () => {
+  test("@/ alias via tsconfig paths and .js -> .ts specifiers", () => {
+    const root = mkRepo({
+      "tsconfig.json": TSCONFIG,
+      "src/util.ts": "export const u = 1;\n",
+      "src/helper.ts": "export const h = 1;\n",
+      "src/a.ts": 'import { u } from "@/util.ts";\nexport const a = u;\n',
+      "src/b.ts": 'import { h } from "./helper.js";\nexport const b = h;\n',
+      "src/a.test.ts": 'import { a } from "./a.ts";\na;\n',
+      "src/b.test.ts": 'import { b } from "./b.ts";\nb;\n',
+    });
+    write(root, "src/util.ts", "export const u = 2;\n");
+    write(root, "src/helper.ts", "export const h = 2;\n");
+    const p = plan(root);
+    expect(p.tests.bun).toEqual(["src/a.test.ts", "src/b.test.ts"]);
+    expect(p.cone).toContain("src/a.ts");
+    expect(p.cone).toContain("src/b.ts");
+  });
+});
+
+describe("interactions", () => {
+  const files = {
+    "tsconfig.json": TSCONFIG,
+    "src/x.ts": "export function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n",
+    "src/index.ts": 'export { a, b } from "./x.ts";\n',
+    "src/useA.ts": 'import { a } from "./index.ts";\nexport const ua = a();\n',
+    "src/useB.ts": 'import { b } from "./index.ts";\nexport const ub = b();\n',
+  };
+
+  test("barrel re-export: importer of a, not importer of b", () => {
+    const root = mkRepo(files);
+    write(
+      root,
+      "src/x.ts",
+      "export function a() {\n  return 99;\n}\nexport function b() {\n  return 2;\n}\n",
+    );
+    const p = plan(root);
+    expect(p.interactions).toContain("src/useA.ts");
+    expect(p.interactions).not.toContain("src/useB.ts");
+  });
+
+  test("star barrels propagate the touched name", () => {
+    const root = mkRepo({ ...files, "src/index.ts": 'export * from "./x.ts";\n' });
+    write(
+      root,
+      "src/x.ts",
+      "export function a() {\n  return 99;\n}\nexport function b() {\n  return 2;\n}\n",
+    );
+    const p = plan(root);
+    expect(p.interactions).toContain("src/useA.ts");
+    expect(p.interactions).not.toContain("src/useB.ts");
+  });
+});
+
+describe("deleted files", () => {
+  test("a deleted file infects its old importer and its test", () => {
+    const root = mkRepo(base());
+    rmSync(join(root, "src/leaf.ts"));
+    const p = plan(root);
+    expect(p.deleted).toEqual(["src/leaf.ts"]);
+    expect(p.cone).toContain("src/mid.ts");
+    expect(p.tests.bun).toContain("src/mid.test.ts");
+  });
+
+  test("a committed deletion (already in history) still infects the importer", () => {
+    const root = mkRepo(base());
+    rmSync(join(root, "src/leaf.ts"));
+    commitAll(root);
+    const p = plan(root, {}, "HEAD~1");
+    expect(p.deleted).toEqual(["src/leaf.ts"]);
+    expect(p.tests.bun).toContain("src/mid.test.ts");
+  });
+});
+
+describe("full sweep and runtime edges", () => {
+  test("wrangler.jsonc change forces full mode", () => {
+    const root = mkRepo({ ...base(), "wrangler.jsonc": '{ "name": "w" }\n' });
+    write(root, "wrangler.jsonc", '{ "name": "w2" }\n');
+    const p = plan(root);
+    expect(p.mode).toBe("full");
+    expect(p.fullSweep.join()).toContain("wrangler.jsonc");
+    expect(p.tests.bun.length).toBe(p.allTests.bun.length);
+  });
+
+  test("ambient .d.ts forces full sweep", () => {
+    const root = mkRepo({ ...base(), "src/globals.d.ts": "declare const X: number;\n" });
+    write(root, "src/globals.d.ts", "declare const X: string;\n");
+    expect(plan(root).mode).toBe("full");
+  });
+
+  const workerRepo = (): Record<string, string> => ({
+    ...base(),
+    "wrangler.jsonc":
+      '{ // c\n "name": "w", "main": "src/index.ts", "d1_databases": [{ "binding": "DB" }] }\n',
+    "migrations/0001.sql": "create table t (id int);\n",
+    "src/index.ts": 'export default { fetch() { return new Response("ok"); } };\n',
+    "src/db.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv.DB;\n',
+    "src/other.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv.KV;\n',
+    "src/entry.test.ts": 'import { exports } from "cloudflare:workers";\nexports.default.fetch;\n',
+  });
+
+  test("migration change infects worker tests (refined by D1 binding)", () => {
+    const root = mkRepo(workerRepo());
+    write(root, "migrations/0001.sql", "create table t (id int, n int);\n");
+    const p = plan(root);
+    expect(p.mode).toBe("infected");
+    expect(p.tests.worker).toEqual(["src/db.worker.test.ts"]);
+    expect(p.runtimeEdges.join()).toContain("migrations");
+  });
+
+  test("worker entry edge infects SELF/exports.default tests when main closure changes", () => {
+    const root = mkRepo(workerRepo());
+    write(root, "src/index.ts", 'export default { fetch() { return new Response("ok2"); } };\n');
+    const p = plan(root);
+    expect(p.tests.worker).toContain("src/entry.test.ts");
+    expect(p.runtimeEdges.join()).toContain("worker-entry");
+  });
+});
+
+describe("wrangler.toml projects", () => {
+  test("toml main and D1 binding drive the runtime edges", () => {
+    const root = mkRepo({
+      ...base(),
+      "wrangler.toml":
+        'name = "w"\nmain = "src/index.ts"\n\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "d"\n',
+      "migrations/0001.sql": "create table t (id int);\n",
+      "src/index.ts": 'export default { fetch() { return new Response("ok"); } };\n',
+      "src/db.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv.DB;\n',
+      "src/other.worker.test.ts": 'import { env } from "cloudflare:workers";\nenv.KV;\n',
+      "src/entry.test.ts":
+        'import { exports } from "cloudflare:workers";\nexports.default.fetch;\n',
+    });
+    write(root, "src/index.ts", 'export default { fetch() { return new Response("ok2"); } };\n');
+    write(root, "migrations/0001.sql", "create table t (id int, n int);\n");
+    const p = plan(root);
+    expect(p.tests.worker).toContain("src/entry.test.ts");
+    expect(p.tests.worker).toContain("src/db.worker.test.ts");
+    expect(p.tests.worker).not.toContain("src/other.worker.test.ts");
+  });
+});
+
+describe("worker classification", () => {
+  test("direct and transitive cloudflare:workers imports make worker tests", () => {
+    const root = mkRepo({
+      "tsconfig.json": TSCONFIG,
+      "src/helper.ts": 'import { env } from "cloudflare:workers";\nexport const e = env;\n',
+      "src/viaHelper.test.ts": 'import { e } from "./helper.ts";\ne;\n',
+      "src/direct.test.ts": 'import { env } from "cloudflare:workers";\nenv;\n',
+      "src/named.worker.test.ts": "export {};\n",
+      "src/pure.test.ts": "export {};\n",
+    });
+    write(root, "src/pure.test.ts", "export {};\n// x\n");
+    const p = plan(root);
+    expect(p.allTests.worker).toEqual([
+      "src/direct.test.ts",
+      "src/named.worker.test.ts",
+      "src/viaHelper.test.ts",
+    ]);
+    expect(p.allTests.bun).toEqual(["src/pure.test.ts"]);
+    expect(p.tests.bun).toEqual(["src/pure.test.ts"]);
+  });
+});

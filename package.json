@@ -4,9 +4,17 @@
   "description": "Blast-radius testing gate for Cloudflare Workers repos written by AI agents: infected-file check, full ship gate, live deploy verdict.",
   "type": "module",
   "license": "MIT",
-  "bin": { "flaregate": "dist/cli.js" },
-  "files": ["dist", "templates", "README.md"],
-  "engines": { "node": ">=22.19" },
+  "bin": {
+    "flaregate": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.19"
+  },
   "scripts": {
     "build": "bun build src/cli.ts --target node --outfile dist/cli.js --external oxc-parser --external oxc-resolver",
     "typecheck": "tsc --noEmit",

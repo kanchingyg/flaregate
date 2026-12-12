@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import { checkCommand } from "./commands/check.ts";
+import { hookCommand } from "./commands/hook.ts";
+import { initCommand } from "./commands/init.ts";
+import { shipCommand } from "./commands/ship.ts";
+import { verifyCommand } from "./commands/verify.ts";
+import { loadConfig } from "./config.ts";
+import { headSha, repoRoot, writeLastGreen } from "./git.ts";
+import { buildPlan } from "./plan.ts";
+
+const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
+
+Usage: flaregate <command> [options]
+
+Commands:
+  init [--no-install] [--reformat] [--yes]   Set up scripts, hooks, biome, docs in this repo
+  check [--base <ref>] [--json]              Lint, typecheck and test only the infected files
+  ship                                       Full gate: ci lint, tsc, all tests, dry-run deploy
+  verify [sha] [--repo o/r] [--timeout s]    Wait for the Workers Builds verdict via gh
+  plan [--base <ref>]                        Print the infected-file plan as JSON
+  mark-green                                 Record HEAD as the last green commit
+  hook <stop|post-edit>                      Claude Code hook entry points (JSON on stdin)
+
+Options:
+  -h, --help       Show help
+  -v, --version    Show version
+`;
+
+interface Parsed {
+  positional: string[];
+  flags: Map<string, string | true>;
+}
+
+const VALUE_FLAGS = new Set(["base", "repo", "timeout"]);
+
+function parseArgs(argv: string[]): Parsed {
+  const positional: string[] = [];
+  const flags = new Map<string, string | true>();
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a.startsWith("--")) {
+      const [k, inline] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
+      if (inline !== undefined) flags.set(k, inline);
+      else if (VALUE_FLAGS.has(k)) flags.set(k, argv[++i] ?? "");
+      else flags.set(k, true);
+    } else if (a === "-h") flags.set("help", true);
+    else if (a === "-v") flags.set("version", true);
+    else positional.push(a);
+  }
+  return { positional, flags };
+}
+
+const str = (v: string | true | undefined): string | undefined =>
+  typeof v === "string" && v ? v : undefined;
+
+function version(): string {
+  for (const rel of ["../package.json", "../../package.json"]) {
+    try {
+      const pkg = JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8")) as {
+        name?: string;
+        version?: string;
+      };
+      if (pkg.name === "flaregate" && pkg.version) return pkg.version;
+    } catch {
+      /* try next */
+    }
+  }
+  return "unknown";
+}
+
+async function main(): Promise<number> {
+  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const [cmd, ...rest] = positional;
+  if (flags.has("version")) {
+    console.log(version());
+    return 0;
+  }
+  if (flags.has("help") || !cmd || cmd === "help") {
+    console.log(HELP);
+    return cmd || flags.has("help") ? 0 : 1;
+  }
+  let root: string;
+  try {
+    root = repoRoot(process.cwd());
+  } catch {
+    console.error("flaregate: not inside a git repository");
+    return 1;
+  }
+  const base = str(flags.get("base"));
+  const baseOpt = base ? { base } : {};
+  switch (cmd) {
+    case "init":
+      return initCommand(root, {
+        install: !flags.has("no-install"),
+        reformat: flags.has("reformat"),
+        yes: flags.has("yes"),
+      });
+    case "check":
+      return checkCommand(root, { ...baseOpt, json: flags.has("json") });
+    case "ship":
+      return shipCommand(root, baseOpt);
+    case "verify": {
+      const repo = str(flags.get("repo"));
+      const sha = rest[0];
+      const timeout = Number(str(flags.get("timeout")) ?? 1200);
+      return verifyCommand(root, {
+        ...(sha ? { sha } : {}),
+        ...(repo ? { repo } : {}),
+        timeout: Number.isFinite(timeout) ? timeout : 1200,
+      });
+    }
+    case "plan": {
+      console.log(
+        JSON.stringify(buildPlan({ root, config: loadConfig(root), ...baseOpt }), null, 2),
+      );
+      return 0;
+    }
+    case "mark-green": {
+      const sha = headSha(root);
+      if (!sha) {
+        console.error("flaregate: no commits yet");
+        return 1;
+      }
+      writeLastGreen(root, sha);
+      console.log(`last-green = ${sha.slice(0, 7)}`);
+      return 0;
+    }
+    case "hook":
+      return hookCommand(root, rest[0]);
+    default:
+      console.error(`flaregate: unknown command "${cmd}"\n\n${HELP}`);
+      return 1;
+  }
+}
+
+main().then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (e) => {
+    console.error(e instanceof Error ? e.message : e);
+    process.exitCode = 1;
+  },
+);

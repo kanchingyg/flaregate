@@ -1,0 +1,100 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { hasWranglerConfig } from "./plan.ts";
+import { resolveBin, run, type StepResult, skipped } from "./util.ts";
+
+const fail = (name: string, output: string): StepResult => ({ name, ok: false, ms: 0, output });
+const node = "node";
+
+export function biomeCheck(
+  root: string,
+  files: string[],
+  opts: { write: boolean },
+): Promise<StepResult> {
+  if (files.length === 0) return Promise.resolve(skipped("lint", "no files to lint"));
+  const bin = resolveBin(root, "@biomejs/biome", "biome");
+  if (!bin)
+    return Promise.resolve(fail("lint", "@biomejs/biome is not installed (run: flaregate init)"));
+  const args = [bin, "check"];
+  if (opts.write) args.push("--write");
+  args.push("--no-errors-on-unmatched", "--files-ignore-unknown=true", ...files);
+  return run("lint", node, args, { cwd: root });
+}
+
+export function biomeCi(root: string): Promise<StepResult> {
+  const bin = resolveBin(root, "@biomejs/biome", "biome");
+  if (!bin)
+    return Promise.resolve(fail("lint", "@biomejs/biome is not installed (run: flaregate init)"));
+  return run("lint", node, [bin, "ci", "."], { cwd: root });
+}
+
+export function typecheck(root: string): Promise<StepResult> {
+  if (!existsSync(join(root, "tsconfig.json"))) {
+    return Promise.resolve(skipped("tsc", "no tsconfig.json"));
+  }
+  const bin = resolveBin(root, "typescript", "tsc");
+  if (!bin)
+    return Promise.resolve(fail("tsc", "typescript is not installed (run: flaregate init)"));
+  return run("tsc", node, [bin, "--noEmit"], { cwd: root });
+}
+
+export function bunTests(
+  root: string,
+  files: string[] | "all",
+  allBunFiles: string[],
+): Promise<StepResult> {
+  // Never a bare `bun test`: it would also pick up the worker tests.
+  const list = files === "all" ? allBunFiles : files;
+  if (list.length === 0) return Promise.resolve(skipped("bun", "no bun tests"));
+  // `bun test <path>` treats bare names as filters; force explicit relative paths.
+  const args = list.map((f) => (f.startsWith("./") ? f : `./${f}`));
+  return run("bun", "bun", ["test", ...args], { cwd: root });
+}
+
+export function workerTests(root: string, files: string[]): Promise<StepResult> {
+  if (files.length === 0) return Promise.resolve(skipped("worker", "no worker tests"));
+  const bin = resolveBin(root, "vitest", "vitest");
+  if (!bin) {
+    return Promise.resolve(
+      fail(
+        "worker",
+        "vitest is not installed, but worker tests exist.\n" +
+          "Install it: npm install -D vitest@^4.1.0 @cloudflare/vitest-plugin (or run: flaregate init)",
+      ),
+    );
+  }
+  return run("worker", node, [bin, "run", ...files], { cwd: root });
+}
+
+function optionalBin(
+  root: string,
+  step: string,
+  pkg: string,
+  bin: string,
+  args: string[],
+): Promise<StepResult> {
+  const path = resolveBin(root, pkg, bin);
+  if (!path) return Promise.resolve(skipped(step, "not installed (optional)"));
+  return run(step, node, [path, ...args], { cwd: root });
+}
+
+export const wranglerDoctor = (root: string): Promise<StepResult> =>
+  optionalBin(root, "doctor", "wrangler-doctor", "wrangler-doctor", ["--strict"]);
+
+export const exportsShadow = (root: string): Promise<StepResult> =>
+  optionalBin(root, "shadow", "exports-shadow", "exports-shadow", []);
+
+export function wranglerDryRun(root: string): Promise<StepResult> {
+  if (!hasWranglerConfig(root)) return Promise.resolve(skipped("dry-run", "no wrangler config"));
+  const bin = resolveBin(root, "wrangler", "wrangler");
+  if (!bin)
+    return Promise.resolve(fail("dry-run", "wrangler is not installed (run: flaregate init)"));
+  return run(
+    "dry-run",
+    node,
+    [bin, "deploy", "--dry-run", "--outdir", ".cache/flaregate/dry-run"],
+    {
+      cwd: root,
+    },
+  );
+}
