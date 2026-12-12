@@ -13,6 +13,46 @@ const fail = (name: string, output: string): StepResult => ({
 });
 const node = "node";
 
+/** Keeps each command line short enough for Windows (cmd.exe caps it near 8k characters). */
+const MAX_ARG_CHARS = 6000;
+
+export function chunkArgs(files: string[], max = MAX_ARG_CHARS): string[][] {
+  const chunks: string[][] = [];
+  let cur: string[] = [];
+  let len = 0;
+  for (const f of files) {
+    if (cur.length > 0 && len + f.length + 1 > max) {
+      chunks.push(cur);
+      cur = [];
+      len = 0;
+    }
+    cur.push(f);
+    len += f.length + 1;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
+
+/** Runs `cmd args... <files>`, splitting a long file list over several sequential runs. */
+async function runFiles(
+  name: string,
+  cmd: string,
+  args: string[],
+  files: string[],
+  cwd: string,
+): Promise<StepResult> {
+  const results: StepResult[] = [];
+  for (const chunk of chunkArgs(files))
+    results.push(await run(name, cmd, [...args, ...chunk], { cwd }));
+  if (results.length === 1) return results[0] as StepResult;
+  return {
+    name,
+    ok: results.every((r) => r.ok),
+    ms: results.reduce((t, r) => t + r.ms, 0),
+    output: results.map((r) => r.output).join("\n"),
+  };
+}
+
 export function biomeCheck(
   root: string,
   files: string[],
@@ -51,11 +91,12 @@ export function bunTests(
   allBunFiles: string[],
 ): Promise<StepResult> {
   // Never a bare `bun test`: it would also pick up the worker tests.
+  // `ship` runs everything, so the list is chunked rather than passed as one huge command line.
   const list = files === "all" ? allBunFiles : files;
   if (list.length === 0) return Promise.resolve(skipped("bun", "no bun tests"));
   // `bun test <path>` treats bare names as filters; force explicit relative paths.
   const args = list.map((f) => (f.startsWith("./") ? f : `./${f}`));
-  return run("bun", "bun", ["test", ...args], { cwd: root });
+  return runFiles("bun", "bun", ["test"], args, root);
 }
 
 export function workerTests(root: string, files: string[]): Promise<StepResult> {
@@ -70,7 +111,7 @@ export function workerTests(root: string, files: string[]): Promise<StepResult> 
       ),
     );
   }
-  return run("worker", node, [bin, "run", ...files], { cwd: root });
+  return runFiles("worker", node, [bin, "run"], files, root);
 }
 
 function optionalBin(
