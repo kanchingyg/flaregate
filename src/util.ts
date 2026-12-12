@@ -27,6 +27,8 @@ export interface StepResult {
   skipped?: boolean;
   /** Passed, but has findings worth showing (warn-only steps). */
   warn?: boolean;
+  /** Failed only because a required tool is not installed (not a real check failure). */
+  missing?: boolean;
   ms: number;
   output: string;
 }
@@ -53,7 +55,14 @@ export function run(
     });
     child.on("error", (e) => {
       output += String(e);
-      resolve({ name, ok: false, ms: performance.now() - start, output });
+      const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
+      resolve({
+        name,
+        ok: false,
+        ...(missing ? { missing } : {}),
+        ms: performance.now() - start,
+        output,
+      });
     });
     child.on("close", (code) => {
       resolve({ name, ok: code === 0, ms: performance.now() - start, output });

@@ -27,11 +27,39 @@ describe("Claude hooks are fail-safe", () => {
     }
   });
 
-  test("stop_hook_active short-circuits; clean tree is a no-op", async () => {
+  test("a clean tree is a no-op", async () => {
     const root = mkRepo({ "package.json": "{}\n", "src/a.ts": "export const a = 1;\n" });
-    expect(await hookCommand(root, "stop", { stop_hook_active: true })).toBe(0);
     writeLastGreen(root, git(root, "rev-parse", "HEAD").trim());
     expect(await hookCommand(root, "stop", { stop_hook_active: false })).toBe(0);
+  });
+
+  test("missing tsc/biome fails open with a warning", async () => {
+    const root = mkRepo({
+      "package.json": "{}\n",
+      "tsconfig.json": "{}\n",
+      "src/a.ts": "export const a = 1;\n",
+    });
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await hookCommand(root, "stop", {})).toBe(0);
+      expect(String(err.mock.calls[0]?.[0])).toContain("skipped");
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  test("a real failure blocks, even when stop_hook_active is true (the fix is re-verified)", async () => {
+    const root = mkRepo({
+      "package.json": "{}\n",
+      "src/a.test.ts":
+        'import { expect, test } from "bun:test";\ntest("x", () => expect(1).toBe(2));\n',
+    });
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await hookCommand(root, "stop", { stop_hook_active: true })).toBe(2);
+    } finally {
+      err.mockRestore();
+    }
   });
 
   test("post-edit ignores files outside the repo and never fails", async () => {

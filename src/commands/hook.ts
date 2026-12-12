@@ -46,12 +46,23 @@ async function runHook(
   input: Record<string, unknown>,
 ): Promise<number> {
   if (which === "stop") {
-    if (input.stop_hook_active === true) return 0; // prevents an infinite stop loop
+    // No `stop_hook_active` early exit: the fix must be re-verified. Claude Code caps stop-hook
+    // blocks itself, so the loop is bounded.
     // Chat-only turns change nothing: skip the full tsc instead of paying for it every stop.
     const peek = buildPlan({ root, config: loadConfig(root), write: false });
     if (peek.affected.length === 0 && peek.deleted.length === 0) return 0;
     const out = await runCheck(root, {});
     if (out.ok) return 0;
+    // A missing tool (tsc/biome/vitest not installed) is not something the agent can fix by
+    // editing code: warn and fail open instead of trapping the session in a stop loop.
+    const missing = out.results.filter((r) => !r.ok && r.missing);
+    const real = out.results.filter((r) => !r.ok && !r.missing);
+    if (real.length === 0) {
+      process.stderr.write(
+        `flaregate hook stop: skipped (${missing.map((r) => `${r.name}: ${r.output.split("\n")[0]}`).join("; ")})\n`,
+      );
+      return 0;
+    }
     process.stderr.write(`${formatFailures(out.results, "compact")}\n\n${out.summary}\n`);
     return 2;
   }

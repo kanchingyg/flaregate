@@ -3,7 +3,14 @@ import { join } from "node:path";
 import { hasWranglerConfig } from "./plan.ts";
 import { resolveBin, run, type StepResult, skipped } from "./util.ts";
 
-const fail = (name: string, output: string): StepResult => ({ name, ok: false, ms: 0, output });
+/** A required tool is not installed: fails the command, but is not a real check failure. */
+const fail = (name: string, output: string): StepResult => ({
+  name,
+  ok: false,
+  missing: true,
+  ms: 0,
+  output,
+});
 const node = "node";
 
 export function biomeCheck(
