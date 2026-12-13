@@ -1800,8 +1800,11 @@ import { dirname as dirname7, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 var REPO_SPEC = "github:kanchingyg/flaregate";
 var TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
-var runner = (ref = "main") => `bunx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
-var isRunner = (s) => /^(?:bunx|npx) -y /.test(s) && (s.includes(REPO_SPEC) || s.includes(TARBALL));
+var runner = (ref = "main") => {
+  const pin = /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref;
+  return `npx -y --package=${REPO_SPEC}#${pin} flaregate`;
+};
+var isRunner = (s) => (s.includes(REPO_SPEC) || s.includes(TARBALL)) && (/^(?:bunx|npx) -y /.test(s) || s.includes("--package="));
 function templatesDir() {
   let dir = dirname7(fileURLToPath(import.meta.url));
   for (let i = 0;i < 5; i++) {

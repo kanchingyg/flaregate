@@ -56,7 +56,7 @@ describe("init", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
     expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
-    expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#main");
+    expect(pkg.scripts.flaregate).toBe("npx -y --package=github:kanchingyg/flaregate#main flaregate");
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
     expect(pkg.scripts["test:worker"]).toBe("vitest run .worker.");
@@ -174,7 +174,7 @@ describe("package manager detection", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.devDependencies).toEqual({ x: "1" });
     expect(pkg.trustedDependencies).toBeUndefined();
-    expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#abc123");
+    expect(pkg.scripts.flaregate).toBe("npx -y --package=github:kanchingyg/flaregate#abc123 flaregate");
     expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
     expect(pkg.scripts.lint).toBe("eslint .");
     const cmds = JSON.parse(
@@ -183,7 +183,7 @@ describe("package manager detection", () => {
     expect(cmds).toEqual(["node ux.mjs", "bun run --silent flaregate -- hook stop"]);
     runInit(root, { install: false, ref: "def456" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "bunx -y github:kanchingyg/flaregate#def456",
+      "npx -y --package=github:kanchingyg/flaregate#def456 flaregate",
     );
   });
 
@@ -204,7 +204,7 @@ describe("package manager detection", () => {
     });
     runInit(root, { install: false, ref: "abc123" });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#abc123");
+    expect(pkg.scripts.flaregate).toBe("npx -y --package=github:kanchingyg/flaregate#abc123 flaregate");
     expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
     expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
     const cmds = JSON.parse(
@@ -217,7 +217,7 @@ describe("package manager detection", () => {
     const root = mkRepo({ "package.json": "{}\n" });
     runInit(root, { install: false, ref: "72dd82f2716f9b2f2c476e0a38a0ec9015005876" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "bunx -y github:kanchingyg/flaregate#72dd82f2716f",
+      "npx -y --package=github:kanchingyg/flaregate#72dd82f2716f flaregate",
     );
   });
 
@@ -265,7 +265,7 @@ describe("cli", () => {
     );
     expect(r.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "bunx -y github:kanchingyg/flaregate#abc123",
+      "npx -y --package=github:kanchingyg/flaregate#abc123 flaregate",
     );
   });
 });
@@ -371,7 +371,7 @@ describe("init ponytail helpers", () => {
     const root = mkRepo({
       "package.json": JSON.stringify({
         scripts: {
-          flaregate: "bunx -y github:kanchingyg/flaregate#old",
+          flaregate: "npx -y --package=github:kanchingyg/flaregate#old flaregate",
           check: "bun run -s flaregate -- check",
           ship: "bun run -s flaregate -- ship",
         },

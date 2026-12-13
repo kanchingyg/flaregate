@@ -28,14 +28,18 @@ export interface InitOpts {
 export const REPO_SPEC = "github:kanchingyg/flaregate";
 const TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
 /**
- * flaregate is never a dependency: it runs through a pinned `bunx`, so deploy builds never fetch it.
- * Public github: pin. A full 40-char SHA is cut to 12: github fetchers choke on a bare 40-char
- * sha in the URL fragment.
+ * flaregate is never a dependency: it runs through a pinned github package, so deploy builds never
+ * fetch it. Bun 1.4's `bunx github:…` cannot resolve the package bin, so the launcher uses
+ * `npx --package=github:… flaregate` (agents still only type `bun run check` / `bun run ship`).
+ * A full 40-char SHA is cut to 12: github fetchers choke on a bare 40-char sha in the URL fragment.
  */
-export const runner = (ref = "main"): string =>
-  `bunx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
+export const runner = (ref = "main"): string => {
+  const pin = /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref;
+  return `npx -y --package=${REPO_SPEC}#${pin} flaregate`;
+};
 const isRunner = (s: string): boolean =>
-  /^(?:bunx|npx) -y /.test(s) && (s.includes(REPO_SPEC) || s.includes(TARBALL));
+  (s.includes(REPO_SPEC) || s.includes(TARBALL)) &&
+  (/^(?:bunx|npx) -y /.test(s) || s.includes("--package="));
 
 export interface InitItem {
   status: "done" | "skipped" | "note";
