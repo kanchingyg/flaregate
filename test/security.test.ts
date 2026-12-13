@@ -3,7 +3,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { emit } from "../src/report.ts";
 import {
+  findModuleMutableState,
   findUnboundPrepare,
+  findUserControlledFetch,
   findWranglerSecrets,
   runSecurityScan,
   securityStep,
@@ -22,8 +24,9 @@ describe("D1 prepare() without .bind()", () => {
     ].join("\n");
     const f = findUnboundPrepare("src/q.ts", src);
     expect(f).toHaveLength(2);
-    expect(f[0]).toStartWith("src/q.ts:2:21 D1 prepare()");
-    expect(f[1]).toStartWith("src/q.ts:4:");
+    expect(f[0]?.message).toStartWith("src/q.ts:2:21 D1 prepare()");
+    expect(f[0]?.fix).toContain(".bind(");
+    expect(f[1]?.message).toStartWith("src/q.ts:4:");
   });
 
   test("allows .bind(), static SQL and UPPER_CASE constants", () => {
@@ -50,9 +53,10 @@ describe("wrangler vars secrets", () => {
 }`;
     const f = findWranglerSecrets("wrangler.jsonc", text);
     expect(f).toHaveLength(2);
-    expect(f[0]).toStartWith("wrangler.jsonc:3:1 vars.API_KEY");
-    expect(f[1]).toContain("vars.DB_PASSWORD");
-    expect(f.join()).not.toContain("PUBLIC_URL");
+    expect(f[0]?.message).toStartWith("wrangler.jsonc:3:1 vars.API_KEY");
+    expect(f[0]?.fix).toContain("wrangler secret put");
+    expect(f[1]?.message).toContain("vars.DB_PASSWORD");
+    expect(f.map((x) => x.message).join()).not.toContain("PUBLIC_URL");
   });
 
   test("a var name with regex characters does not crash", () => {
@@ -73,7 +77,28 @@ describe("wrangler vars secrets", () => {
       'binding = "DB"',
     ].join("\n");
     const f = findWranglerSecrets("wrangler.toml", text);
-    expect(f.map((l) => l.split(" ")[0])).toEqual(["wrangler.toml:4:1", "wrangler.toml:7:1"]);
+    expect(f.map((l) => l.message.split(" ")[0])).toEqual(["wrangler.toml:4:1", "wrangler.toml:7:1"]);
+  });
+});
+
+describe("isolate state and fetch SSRF", () => {
+  test("flags module-level session-like let", () => {
+    const f = findModuleMutableState(
+      "src/w.ts",
+      "let currentUser: string | null = null;\nexport default { fetch() { return new Response(currentUser); } };\n",
+    );
+    expect(f).toHaveLength(1);
+    expect(f[0]?.message).toContain("currentUser");
+    expect(f[0]?.fix).toContain("request handler");
+  });
+
+  test("flags fetch(request.url)", () => {
+    const f = findUserControlledFetch(
+      "src/p.ts",
+      "export default { fetch(request: Request) { return fetch(request.url); } };\n",
+    );
+    expect(f).toHaveLength(1);
+    expect(f[0]?.message).toContain("SSRF");
   });
 });
 
@@ -86,9 +111,9 @@ describe("repo scan", () => {
       "workers/crm/.dev.vars.staging": "X=1\n",
     });
     const { findings } = runSecurityScan(root, DEFAULT_CONFIG);
-    expect(findings.filter((f) => f.includes(".dev.vars file is tracked"))).toHaveLength(2);
-    expect(findings.join()).not.toContain(".dev.vars.example");
-    expect(findings.some((f) => f.includes("no committed lockfile"))).toBe(true);
+    expect(findings.filter((f) => f.message.includes(".dev.vars file is tracked"))).toHaveLength(2);
+    expect(findings.map((f) => f.message).join()).not.toContain(".dev.vars.example");
+    expect(findings.some((f) => f.message.includes("no committed lockfile"))).toBe(true);
   });
 
   test("clean repo: no findings", () => {
@@ -101,9 +126,13 @@ describe("repo scan", () => {
     expect(runSecurityScan(root, DEFAULT_CONFIG).findings).toEqual([]);
   });
 
-  test("warn mode passes with '!' and shows findings compactly; true blocks; false is off", () => {
+  test("default error mode blocks; warn shows !; false is off", () => {
     const root = mkRepo({ "package.json": "{}\n" });
-    const warn = securityStep(root, DEFAULT_CONFIG);
+    const blocking = securityStep(root, DEFAULT_CONFIG);
+    expect(blocking).toMatchObject({ ok: false });
+    expect(blocking.fixes?.length).toBeGreaterThan(0);
+
+    const warn = securityStep(root, { ...DEFAULT_CONFIG, security: "warn" });
     expect(warn).toMatchObject({ ok: true, warn: true });
     let err = "";
     let out = "";
@@ -132,8 +161,8 @@ describe("repo scan", () => {
     expect(out).toContain("security !");
     expect(err).toContain("── security ! ──");
     expect(err).toContain("no committed lockfile");
+    expect(err).toContain("→ fix:");
 
-    expect(securityStep(root, { ...DEFAULT_CONFIG, security: true }).ok).toBe(false);
     expect(securityStep(root, { ...DEFAULT_CONFIG, security: false }).skipped).toBe(true);
   });
 });

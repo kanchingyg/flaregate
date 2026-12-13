@@ -57,6 +57,14 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
           ]),
   ]);
   const results = [lint, ...rest];
+  if (plan.crashOrphans?.length) {
+    results.push({
+      name: "crash-rules",
+      ok: false,
+      ms: 0,
+      output: plan.crashOrphans.join("\n"),
+    });
+  }
   const ms = performance.now() - start;
   const summary = summaryLine({ command: "check", plan, results, ms });
   return { ok: results.every((r) => r.ok), plan, results, ms, summary };

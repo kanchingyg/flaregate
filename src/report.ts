@@ -126,6 +126,7 @@ export interface JsonStep {
   skipped: boolean;
   ms: number;
   errors: string[];
+  fixes: string[];
 }
 
 export const jsonSteps = (results: StepResult[]): JsonStep[] =>
@@ -135,6 +136,7 @@ export const jsonSteps = (results: StepResult[]): JsonStep[] =>
     skipped: !!r.skipped,
     ms: Math.round(r.ms),
     errors: r.ok && !r.warn ? [] : distill(r.output, Number.POSITIVE_INFINITY).errors,
+    fixes: r.ok && !r.warn ? [] : (r.fixes ?? []),
   }));
 
 export function jsonReport(opts: {

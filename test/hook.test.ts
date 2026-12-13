@@ -122,3 +122,20 @@ describe("Claude hooks are fail-safe", () => {
     expect(await hookCommand(root, "post-edit")).toBe(0);
   });
 });
+
+describe("portable hook check", () => {
+  test("clean tree exits 0; real failure exits 1 with stderr", async () => {
+    const root = mkRepo({ "package.json": "{}\n", "src/a.ts": "export const a = 1;\n" });
+    writeLastGreen(root, git(root, "rev-parse", "HEAD").trim());
+    expect(await hookCommand(root, "check")).toBe(0);
+
+    write(root, "src/a.test.ts", FAILING);
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await hookCommand(root, "check")).toBe(1);
+      expect(String(err.mock.calls.map((c) => c[0]).join(""))).toContain("flaregate check");
+    } finally {
+      err.mockRestore();
+    }
+  });
+});

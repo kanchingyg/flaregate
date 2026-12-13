@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
+import { applyCrashRules } from "./crash.ts";
 import { type Baseline, changedFiles, listFiles, resolveBaseline } from "./git.ts";
 import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
@@ -20,6 +21,10 @@ export interface Plan {
   deleted: string[];
   cone: string[];
   runtimeEdges: string[];
+  /** Crash-ruleset warnings (orphan captures, oversize cap, …). */
+  crashWarnings?: string[];
+  /** Orphan captures when failOnOrphan is error — ship/check should fail. */
+  crashOrphans?: string[];
   tests: TestSplit;
   allTests: TestSplit;
   lintFiles: string[];
@@ -345,6 +350,28 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     }
   }
 
+  // Flaredump / cfreplay crash ruleset: seed regressions, escalate oversize cones.
+  const workerMains = workers.map((w) => w.main).filter((m): m is string => !!m);
+  const crash = applyCrashRules({
+    root,
+    config,
+    allTests: allTestFiles,
+    workerMains,
+    allWorkerTests: workerAll,
+    workerTestsForMain: (main) => {
+      const mainFile = [
+        main,
+        ...[".ts", ".tsx", ".js", ".mjs"].map((e) => stripExt(main) + e),
+      ].find((f) => graph.files.has(f));
+      if (!mainFile) return workerAll;
+      const mainClosure = fwdClosure(mainFile);
+      return workerAll.filter((t) => [...fwdClosure(t)].some((f) => mainClosure.has(f) || f === mainFile));
+    },
+  });
+  for (const t of crash.tests) infected.add(t);
+  runtimeEdges.push(...crash.edges);
+  fullSweep.push(...crash.fullSweep);
+
   const mode: Plan["mode"] =
     fullSweep.length > 0 || infected.size > config.fullSweepThreshold ? "full" : "infected";
   const chosen = mode === "full" ? new Set(allTestFiles) : infected;
@@ -394,6 +421,8 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     deleted,
     cone: sorted(cone),
     runtimeEdges,
+    ...(crash.warnings.length ? { crashWarnings: crash.warnings } : {}),
+    ...(crash.orphanErrors.length ? { crashOrphans: crash.orphanErrors } : {}),
     tests,
     allTests,
     lintFiles,

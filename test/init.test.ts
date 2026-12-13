@@ -68,11 +68,9 @@ describe("init", () => {
     expect(vitestCfg).toContain('"./wrangler.jsonc"');
     // Files routed to vitest (e.g. test/b.test.ts importing cloudflare:*) must not be filtered out.
     expect(vitestCfg).not.toMatch(/include\s*:/);
-    // ship runs in GitHub Actions, never inside the Workers Builds deploy.
+    // ship is local/dev-only; no GHA workflow, never inside Workers Builds.
     expect(existsSync(join(root, "scripts/ci-gate.mjs"))).toBe(false);
-    expect(readFileSync(join(root, ".github/workflows/flaregate.yml"), "utf8")).toContain(
-      "npm run flaregate -- ship",
-    );
+    expect(existsSync(join(root, ".github/workflows/flaregate.yml"))).toBe(false);
     expect(existsSync(join(root, ".claude/skills/flaregate/SKILL.md"))).toBe(false);
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("<!-- flaregate:begin -->");
     expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("hello");
@@ -80,7 +78,7 @@ describe("init", () => {
     expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
     expect(readFileSync(join(root, ".gitignore"), "utf8")).toContain(".cache/");
 
-    // No pre-push hook (ship runs in CI), no post-edit hook (formatting is `check`).
+    // No pre-push hook (ship is local), no post-edit hook (formatting is `check`).
     expect(existsSync(join(root, ".git", "hooks", "pre-push"))).toBe(false);
 
     const claude = JSON.parse(readFileSync(join(root, ".claude/settings.json"), "utf8"));
@@ -264,12 +262,13 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     expect(pkg.scripts["test:worker"]).toBeUndefined();
     expect(pkg.devDependencies).toBeUndefined();
     expect(existsSync(join(root, "biome.json"))).toBe(false);
-    const wf = readFileSync(join(root, ".github/workflows/flaregate.yml"), "utf8");
-    expect(wf).toContain("run: bun install --frozen-lockfile");
-    expect(wf).not.toContain("npm ci");
-    const withCi = mkRepo({ "package.json": "{}\n", ".github/workflows/ci.yml": "on: push\n" });
-    runInit(withCi, { install: false });
-    expect(existsSync(join(withCi, ".github/workflows/flaregate.yml"))).toBe(false);
+    expect(existsSync(join(root, ".github/workflows/flaregate.yml"))).toBe(false);
+    const stale = mkRepo({
+      "package.json": "{}\n",
+      ".github/workflows/flaregate.yml": "name: old\n",
+    });
+    const staleItems = runInit(stale, { install: false });
+    expect(staleItems.some((i) => i.text.includes("flaregate.yml is obsolete"))).toBe(true);
     expect(items.some((i) => i.text.includes(".claude/settings.json is gitignored"))).toBe(true);
     const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
     expect(agents).toContain("`npm run fg:check`");

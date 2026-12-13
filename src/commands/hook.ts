@@ -6,11 +6,11 @@ import { formatFailures } from "../report.ts";
 import { runCheck } from "./check.ts";
 
 /**
- * Claude Code hook entry. Fail-safe by design: `FLAREGATE_DISABLE=1` turns every hook into a
- * no-op, and any unexpected crash exits 0 (fail open) so a flaregate bug never bricks a session.
- * Only a real, completed check failure blocks: `{"decision":"block"}` on stdout with exit 0, which
- * Claude Code always honours (exit 2 can be read as non-blocking). At most STOP_BLOCK_CAP blocks
- * in a row; the next stop is let through so an edit-stop-edit loop can't run forever.
+ * Portable agent hook entry.
+ * - `stop`: Claude Code JSON `{decision, reason}` on stdout, exit 0 (with stop-block cap).
+ * - `check`: exit 0/1 for Cursor / OpenCode / shell / OpenRouter tool-calling agents.
+ * Fail-safe: `FLAREGATE_DISABLE=1` is a no-op; unexpected crashes fail open (exit 0) for `stop`
+ * only — `check` fails closed (exit 1) so CI-like shell hooks stay honest.
  * The stdin payload is never read, so a pipe that stays open cannot hang the hook.
  */
 export async function hookCommand(root: string, which: string | undefined): Promise<number> {
@@ -18,10 +18,10 @@ export async function hookCommand(root: string, which: string | undefined): Prom
   try {
     return await runHook(root, which);
   } catch (e) {
-    process.stderr.write(
-      `flaregate hook ${which ?? "?"}: internal error, failing open: ${e instanceof Error ? e.message : String(e)}\n`,
-    );
-    return 0;
+    const msg = `flaregate hook ${which ?? "?"}: internal error, failing open: ${e instanceof Error ? e.message : String(e)}\n`;
+    process.stderr.write(msg);
+    // `check` is for shell/CI-like hooks: fail closed so a bug is visible.
+    return which === "check" ? 1 : 0;
   }
 }
 
@@ -29,6 +29,23 @@ export const STOP_BLOCK_CAP = 3;
 const BLOCKS_PATH = ".cache/flaregate/stop-blocks";
 
 async function runHook(root: string, which: string | undefined): Promise<number> {
+  if (which === "check") {
+    const peek = buildPlan({ root, config: loadConfig(root), write: false });
+    if (peek.affected.length === 0 && peek.deleted.length === 0) return 0;
+    const out = await runCheck(root, {});
+    if (out.ok) return 0;
+    const missing = out.results.filter((r) => !r.ok && r.missing);
+    const real = out.results.filter((r) => !r.ok && !r.missing);
+    if (real.length === 0) {
+      process.stderr.write(
+        `flaregate hook check: skipped (${missing.map((r) => `${r.name}: ${r.output.split("\n")[0]}`).join("; ")})\n`,
+      );
+      return 0;
+    }
+    process.stderr.write(`${formatFailures(out.results, "compact")}\n\n${out.summary}\n`);
+    return 1;
+  }
+
   if (which === "stop") {
     // No `stop_hook_active` early exit: the fix must be re-verified; our own cap bounds the loop.
     const blocks = join(root, BLOCKS_PATH);
@@ -62,7 +79,7 @@ async function runHook(root: string, which: string | undefined): Promise<number>
   }
   // Hooks written by v0.2 init also call `post-edit`; it is gone (use `check`), so stay silent.
   if (which === "post-edit") return 0;
-  process.stderr.write("usage: flaregate hook stop\n");
+  process.stderr.write("usage: flaregate hook stop|check\n");
   return 0;
 }
 

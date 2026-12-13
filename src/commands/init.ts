@@ -4,7 +4,6 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -373,7 +372,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     add("skipped", "biome.json not written (the repo lints with ESLint, or lint is off)");
   else {
     const file = join(root, "biome.json");
-    const tpl = readTemplate("biome.json");
+    // Template keeps `"root": false` so flaregate's own Biome does not see a nested root;
+    // consumer installs are the project root, so strip that flag when writing.
+    const consumerBiome = (raw: string): string => {
+      const o = parseJsonc<Record<string, unknown>>(raw);
+      delete o.root;
+      return `${JSON.stringify(o, null, 2)}\n`;
+    };
+    const tpl = consumerBiome(readTemplate("biome.json"));
     if (!existsSync(file)) {
       writeFileSync(file, tpl);
       add("done", "biome.json created from template");
@@ -391,6 +397,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       const cur = parseJsonc<Record<string, unknown>>(text);
       const next = structuredClone(cur);
       mergeMissing(next, parseJsonc<Record<string, unknown>>(tpl));
+      delete next.root;
       const linter = ensureObj(next, "linter");
       const rules = ensureObj(linter, "rules");
       const nursery = ensureObj(rules, "nursery");
@@ -434,7 +441,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     }
   }
 
-  // 5. Claude hooks (the stop hook is the only one: ship runs in CI, formatting is `check`)
+  // 5. Claude Stop hook (portable `hook check` is documented for Cursor/OpenCode/shell agents)
   {
     const file = join(root, ".claude", "settings.json");
     const text = existsSync(file) ? readFileSync(file, "utf8") : "{}";
@@ -455,42 +462,26 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         ? ".claude/settings.json hooks merged"
         : ".claude/settings.json hooks already present",
     );
+    add(
+      "note",
+      `Other agents (Cursor, OpenCode, OpenRouter tools): run \`npm run flaregate -- hook check\` after edits (exit 0/1); follow AGENTS.md for check/ship/verify`,
+    );
   }
 
-  // 6. GitHub workflow: `ship` runs in GitHub Actions, never inside the Workers Builds deploy.
+  // 6. No GitHub Actions workflow: flaregate is local/dev-only; remote truth is Workers Builds
+  //    (verify polls those check runs). Never install or run flaregate under WORKERS_CI=1.
   {
     const wf = join(root, ".github", "workflows", "flaregate.yml");
-    const wfDir = join(root, ".github", "workflows");
-    const others = existsSync(wfDir)
-      ? readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f) && f !== "flaregate.yml")
-      : [];
-    const install: Record<PackageManager, string> = {
-      bun: "bun install --frozen-lockfile",
-      pnpm: "npx -y pnpm install --frozen-lockfile",
-      yarn: "yarn install --frozen-lockfile",
-      npm: "npm ci",
-    };
-    if (!existsSync(wf) && others.length > 0)
-      // The repo already has CI (with its own setup: secrets, toolchains): don't add a second,
-      // likely broken, full run next to it.
+    if (existsSync(wf))
       add(
         "note",
-        `.github/workflows/flaregate.yml not written (CI exists: ${others.join(", ")}). Run \`npm run ${gateNames.ship}\` locally, or add it as a step there.`,
+        `.github/workflows/flaregate.yml is obsolete (ship is local-only): delete it; use \`npm run ${gateNames.ship}\` locally and \`npm run ${gateNames.verify}\` after push`,
       );
-    else {
-      const r = writeSafe(
-        wf,
-        readTemplate("flaregate.yml")
-          .replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`)
-          .replace("run: npm run ship", `run: npm run ${gateNames.ship}`),
-      );
-      add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
-    }
     const gate = join(root, "scripts", "ci-gate.mjs");
     if (existsSync(gate) && readFileSync(gate, "utf8").includes("flaregate"))
       add(
         "note",
-        "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (ship now runs in GitHub Actions)",
+        "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (flaregate is dev-side only)",
       );
   }
 
