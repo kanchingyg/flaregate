@@ -170,7 +170,7 @@ export async function wranglerDryRun(
   const outs: string[] = [];
   let ok = true;
   for (const [i, cfg] of configs.entries()) {
-    const out = `.cache/flaregate/dry-run/${i}`;
+    const out = join(root, ".cache/flaregate/dry-run", String(i));
     const r = await run("dry-run", node, [bin, "deploy", "--dry-run", "-c", cfg, "--outdir", out], {
       cwd: root,
     });
