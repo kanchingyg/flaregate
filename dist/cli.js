@@ -221,7 +221,7 @@ function loadConfig(repoRoot) {
 }
 
 // src/plan.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync3, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join7, posix as posix4 } from "node:path";
 
 // src/crash.ts
@@ -787,10 +787,29 @@ var ESLINT_CONFIGS = [
 function hasEslintConfig(root) {
   return ESLINT_CONFIGS.some((f) => existsSync6(join6(root, f)));
 }
+function eslintSearchDirs(root) {
+  const dirs = [root];
+  for (const top of ["packages", "apps", "worker", "workers"]) {
+    const base = join6(root, top);
+    if (!existsSync6(base))
+      continue;
+    if (top === "worker" || top === "workers") {
+      dirs.push(base);
+      continue;
+    }
+    try {
+      for (const e of readdirSync(base, { withFileTypes: true })) {
+        if (e.isDirectory())
+          dirs.push(join6(base, e.name));
+      }
+    } catch {}
+  }
+  return dirs;
+}
 function detectLinter(root, config) {
   if (config.lint !== "auto")
     return config.lint;
-  return hasEslintConfig(root) ? "eslint" : "biome";
+  return eslintSearchDirs(root).some((d) => hasEslintConfig(d)) ? "eslint" : "biome";
 }
 function detectTestRunner(root, config) {
   if (config.testRunner !== "auto")
@@ -832,6 +851,52 @@ var stripExt = (p) => p.replace(STRIP_EXT, "");
 var cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var sorted = (s) => [...s].sort(cmp);
 var WRANGLER_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+var WRANGLER_NAME_SET = new Set(WRANGLER_NAMES);
+var WRANGLER_TEMPLATE_RE = /^wrangler\.(?:toml|jsonc?)\.(?:template|example|sample)$/i;
+function findWranglerConfigs(root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    let entries;
+    try {
+      entries = readdirSync2(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git")
+        continue;
+      const childRel = rel ? posix4.join(rel, e.name) : e.name;
+      if (e.isDirectory())
+        walk(join7(dir, e.name), childRel);
+      else if (e.isFile() && WRANGLER_NAME_SET.has(e.name))
+        out.push(childRel);
+    }
+  };
+  walk(root, "");
+  return out.sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
+}
+function findWranglerTemplates(root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    let entries;
+    try {
+      entries = readdirSync2(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git")
+        continue;
+      const childRel = rel ? posix4.join(rel, e.name) : e.name;
+      if (e.isDirectory())
+        walk(join7(dir, e.name), childRel);
+      else if (e.isFile() && WRANGLER_TEMPLATE_RE.test(e.name))
+        out.push(childRel);
+    }
+  };
+  walk(root, "");
+  return out.sort(cmp);
+}
 function readWrangler(root, rel) {
   const text = readFileSync7(join7(root, rel), "utf8");
   const dir = posix4.dirname(rel);
@@ -875,7 +940,8 @@ function wranglerConfigs(root, config) {
   if (config.wranglerConfigs)
     return config.wranglerConfigs.filter((f) => existsSync7(join7(root, f)));
   const names = new Set(WRANGLER_NAMES);
-  return listFiles(root).filter((f) => names.has(posix4.basename(f)) && !f.split("/").includes("node_modules")).sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
+  const fromGit = listFiles(root).filter((f) => names.has(posix4.basename(f)) && !f.split("/").includes("node_modules"));
+  return [...new Set([...fromGit, ...findWranglerConfigs(root)])].sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
 }
 function findDeletedImporters(root, base, graph, deleted) {
   const out = new Set;
@@ -1386,17 +1452,31 @@ function rootTsProjects(root) {
   } catch {
     return ["tsconfig.json"];
   }
-  const empty = Array.isArray(cfg.files) && cfg.files.length === 0 && !cfg.include || Array.isArray(cfg.include) && cfg.include.length === 0 && !cfg.files?.length;
-  if (!empty || !cfg.references?.length)
-    return ["tsconfig.json"];
-  const out = [];
-  for (const r of cfg.references) {
-    if (!r.path)
-      continue;
-    const rel = posix5.normalize(toPosix(r.path).replace(/^\.\//, ""));
-    out.push(rel.endsWith(".json") ? rel : posix5.join(rel, "tsconfig.json"));
+  const hasFiles = Array.isArray(cfg.files) && cfg.files.length > 0;
+  const hasInclude = Array.isArray(cfg.include) && cfg.include.length > 0;
+  const refs = cfg.references ?? [];
+  const emptyList = Array.isArray(cfg.files) && cfg.files.length === 0 && !cfg.include || Array.isArray(cfg.include) && cfg.include.length === 0 && !cfg.files?.length;
+  if (refs.length && (emptyList || !hasFiles && !hasInclude)) {
+    const out = [];
+    for (const r of refs) {
+      if (!r.path)
+        continue;
+      const rel = posix5.normalize(toPosix(r.path).replace(/^\.\//, ""));
+      out.push(rel.endsWith(".json") ? rel : posix5.join(rel, "tsconfig.json"));
+    }
+    return out.filter((p) => existsSync8(join8(root, p)));
   }
-  return out.filter((p) => existsSync8(join8(root, p)));
+  if (!hasFiles && !hasInclude && refs.length === 0) {
+    const ext = cfg.extends;
+    if (typeof ext === "string" && (ext.startsWith("./") || ext.startsWith("../"))) {
+      const rel = posix5.normalize(toPosix(ext).replace(/^\.\//, ""));
+      const target = rel.endsWith(".json") ? rel : `${rel}.json`;
+      if (existsSync8(join8(root, target)))
+        return [target];
+    }
+    return [];
+  }
+  return ["tsconfig.json"];
 }
 function typecheck(root, opts = {}) {
   if (!existsSync8(join8(root, "tsconfig.json"))) {
@@ -1777,12 +1857,12 @@ function writeJsonIfChanged(file, before, after, indent) {
 `);
   return true;
 }
-var GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run -s flaregate -- )/;
+var GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run (?:-s|--silent) flaregate -- )/;
 var scriptsFor = (ref) => ({
   flaregate: runner(ref),
-  check: "bun run -s flaregate -- check",
-  ship: "bun run -s flaregate -- ship",
-  verify: "bun run -s flaregate -- verify",
+  check: "bun run --silent flaregate -- check",
+  ship: "bun run --silent flaregate -- ship",
+  verify: "bun run --silent flaregate -- verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
   "test:worker": "vitest run .worker."
@@ -1800,6 +1880,22 @@ var INSTALL_CMD = {
   yarn: ["yarn", "add", "-D"],
   npm: ["npm", "install", "-D"]
 };
+function isWorkspaceRoot(root) {
+  if (existsSync9(join10(root, "pnpm-workspace.yaml")))
+    return true;
+  try {
+    const pkg = JSON.parse(readFileSync10(join10(root, "package.json"), "utf8"));
+    return pkg.workspaces != null;
+  } catch {
+    return false;
+  }
+}
+function installDevArgs(pm, root, specs) {
+  if (pm === "pnpm" && isWorkspaceRoot(root))
+    return ["pnpm", "add", "-Dw", ...specs];
+  const base = INSTALL_CMD[pm];
+  return [...base, ...specs];
+}
 function detectPackageManager(root) {
   try {
     const pkg = JSON.parse(readFileSync10(join10(root, "package.json"), "utf8"));
@@ -1816,8 +1912,12 @@ function detectPackageManager(root) {
     return "yarn";
   return "npm";
 }
-var CLAUDE_STOP = "bun run -s flaregate -- hook stop";
-var LEGACY_STOP = ["npx --no-install flaregate hook stop", "npm run -s flaregate -- hook stop"];
+var CLAUDE_STOP = "bun run --silent flaregate -- hook stop";
+var LEGACY_STOP = [
+  "npx --no-install flaregate hook stop",
+  "npm run -s flaregate -- hook stop",
+  "bun run -s flaregate -- hook stop"
+];
 function hasHook(list, command) {
   if (!Array.isArray(list))
     return false;
@@ -1949,16 +2049,32 @@ function runInit(root, opts) {
       add("done", "package.json: removed the flaregate dependency (it now runs via bunx)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
+    if (gateNames.check.startsWith("fg:"))
+      add("note", `EXISTING "check" script kept — agents must run \`bun run ${gateNames.check}\` (and \`bun run ${gateNames.ship}\`), never the legacy check`);
   }
   {
     const pkg = JSON.parse(readFileSync10(pkgPath, "utf8"));
     const have = (n) => isObj(pkg.dependencies) && (n in pkg.dependencies) || isObj(pkg.devDependencies) && (n in pkg.devDependencies);
+    const haveTypescriptAnywhere = () => {
+      if (have("typescript"))
+        return true;
+      for (const d of workspaceDirs(root)) {
+        try {
+          const w = JSON.parse(readFileSync10(join10(root, d, "package.json"), "utf8"));
+          if (isObj(w.dependencies) && "typescript" in w.dependencies || isObj(w.devDependencies) && "typescript" in w.devDependencies)
+            return true;
+        } catch {}
+      }
+      return false;
+    };
     const cfg = loadConfig(root);
     const skip = new Set;
     if (detectLinter(root, cfg) !== "biome")
       skip.add("@biomejs/biome");
     if (detectTestRunner(root, cfg) === "vitest" || have("@cloudflare/vitest-pool-workers"))
       skip.add("@cloudflare/vitest-plugin");
+    if (haveTypescriptAnywhere())
+      skip.add("typescript");
     const missing = DEV_DEPS.filter((d) => !have(d.name) && !skip.has(d.name));
     if (!opts.install)
       add("skipped", `install skipped (--no-install). Needed: ${missing.map((m) => m.spec).join(" ") || "nothing"}`);
@@ -1966,8 +2082,9 @@ function runInit(root, opts) {
       add("skipped", "devDependencies already installed");
     else {
       const pm = detectPackageManager(root);
-      const [cmd, ...pmArgs] = INSTALL_CMD[pm];
-      const r = spawnSync3(cmd, [...pmArgs, ...missing.map((m) => m.spec)], {
+      const argv = installDevArgs(pm, root, missing.map((m) => m.spec));
+      const [cmd, ...pmArgs] = argv;
+      const r = spawnSync3(cmd, pmArgs, {
         cwd: root,
         stdio: "inherit",
         shell: process.platform === "win32"
@@ -2022,7 +2139,11 @@ function runInit(root, opts) {
     }
   }
   {
-    const wr = WRANGLER_NAMES.find((n) => existsSync9(join10(root, n)));
+    const found = findWranglerConfigs(root);
+    const wr = found[0] ?? WRANGLER_NAMES.find((n) => existsSync9(join10(root, n)));
+    const templates = findWranglerTemplates(root);
+    if (!wr && templates.length)
+      add("note", `wrangler config only as template (${templates.join(", ")}): copy to wrangler.toml/json before ship dry-run`);
     const hasVitest = ["ts", "mts", "js", "mjs"].some((e) => existsSync9(join10(root, `vitest.config.${e}`)));
     if (hasVitest)
       add("skipped", "vitest.config already exists (not modified)");
@@ -2550,7 +2671,7 @@ var HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
 Usage: flaregate <command> [options]
 
 Commands:
-  init [--no-install] [--ref <sha>]          Set up scripts (pinned npx), Claude hook, biome, docs
+  init [--no-install] [--ref <sha>]          Set up scripts (pinned bunx), Claude hook, biome, docs
   check [--base <ref>]                       Lint, typecheck and test only the infected files
   ship                                       Full local gate: ci lint, tsc, all tests, dry-run
   verify [sha] [--repo o/r] [--timeout s] [--grace s]

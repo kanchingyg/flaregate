@@ -10,9 +10,14 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.ts";
-import { buildPlan, WRANGLER_NAMES } from "../plan.ts";
+import {
+  buildPlan,
+  findWranglerConfigs,
+  findWranglerTemplates,
+  WRANGLER_NAMES,
+} from "../plan.ts";
 import { parseJsonc } from "../util.ts";
-import { detectLinter, detectTestRunner } from "../workspace.ts";
+import { detectLinter, detectTestRunner, workspaceDirs } from "../workspace.ts";
 
 export interface InitOpts {
   install: boolean;
@@ -24,8 +29,8 @@ export const REPO_SPEC = "github:kanchingyg/flaregate";
 const TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
 /**
  * flaregate is never a dependency: it runs through a pinned `bunx`, so deploy builds never fetch it.
- * A git spec so private-repo access uses the developer's git credentials. A full 40-char SHA is cut
- * to 12: github fetchers choke on a bare 40-char sha in the URL fragment.
+ * Public github: pin. A full 40-char SHA is cut to 12: github fetchers choke on a bare 40-char
+ * sha in the URL fragment.
  */
 export const runner = (ref = "main"): string =>
   `bunx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
@@ -101,13 +106,14 @@ function writeJsonIfChanged(
   return true;
 }
 
-const GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run -s flaregate -- )/;
+/** Matches flaregate-owned scripts (including legacy `bun run -s` from older inits). */
+const GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run (?:-s|--silent) flaregate -- )/;
 
 const scriptsFor = (ref?: string): Record<string, string> => ({
   flaregate: runner(ref),
-  check: "bun run -s flaregate -- check",
-  ship: "bun run -s flaregate -- ship",
-  verify: "bun run -s flaregate -- verify",
+  check: "bun run --silent flaregate -- check",
+  ship: "bun run --silent flaregate -- ship",
+  verify: "bun run --silent flaregate -- verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
   "test:worker": "vitest run .worker.",
@@ -130,6 +136,26 @@ const INSTALL_CMD: Record<PackageManager, string[]> = {
   npm: ["npm", "install", "-D"],
 };
 
+/** True when this root is a pnpm/npm/yarn workspace that needs root-scoped adds (`-w`). */
+export function isWorkspaceRoot(root: string): boolean {
+  if (existsSync(join(root, "pnpm-workspace.yaml"))) return true;
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      workspaces?: unknown;
+    };
+    return pkg.workspaces != null;
+  } catch {
+    return false;
+  }
+}
+
+/** Argv for installing the listed package specs with the repo's package manager. */
+export function installDevArgs(pm: PackageManager, root: string, specs: string[]): string[] {
+  if (pm === "pnpm" && isWorkspaceRoot(root)) return ["pnpm", "add", "-Dw", ...specs];
+  const base = INSTALL_CMD[pm];
+  return [...base, ...specs];
+}
+
 /** The repo's package manager: `packageManager` in package.json, else its lockfile, else npm. */
 export function detectPackageManager(root: string): PackageManager {
   try {
@@ -148,9 +174,13 @@ export function detectPackageManager(root: string): PackageManager {
   return "npm";
 }
 
-export const CLAUDE_STOP = "bun run -s flaregate -- hook stop";
+export const CLAUDE_STOP = "bun run --silent flaregate -- hook stop";
 /** Hook commands written by older inits; replaced on re-run. */
-const LEGACY_STOP = ["npx --no-install flaregate hook stop", "npm run -s flaregate -- hook stop"];
+const LEGACY_STOP = [
+  "npx --no-install flaregate hook stop",
+  "npm run -s flaregate -- hook stop",
+  "bun run -s flaregate -- hook stop",
+];
 
 function hasHook(list: unknown, command: string): boolean {
   if (!Array.isArray(list)) return false;
@@ -315,6 +345,11 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       add("done", "package.json: removed the flaregate dependency (it now runs via bunx)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
+    if (gateNames.check.startsWith("fg:"))
+      add(
+        "note",
+        `EXISTING "check" script kept — agents must run \`bun run ${gateNames.check}\` (and \`bun run ${gateNames.ship}\`), never the legacy check`,
+      );
   }
 
   // 2. devDependencies
@@ -326,11 +361,32 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const have = (n: string): boolean =>
       (isObj(pkg.dependencies) && n in pkg.dependencies) ||
       (isObj(pkg.devDependencies) && n in pkg.devDependencies);
+    const haveTypescriptAnywhere = (): boolean => {
+      if (have("typescript")) return true;
+      for (const d of workspaceDirs(root)) {
+        try {
+          const w = JSON.parse(readFileSync(join(root, d, "package.json"), "utf8")) as Record<
+            string,
+            unknown
+          >;
+          if (
+            (isObj(w.dependencies) && "typescript" in w.dependencies) ||
+            (isObj(w.devDependencies) && "typescript" in w.devDependencies)
+          )
+            return true;
+        } catch {
+          /* skip */
+        }
+      }
+      return false;
+    };
     const cfg = loadConfig(root);
     const skip = new Set<string>();
     if (detectLinter(root, cfg) !== "biome") skip.add("@biomejs/biome");
     if (detectTestRunner(root, cfg) === "vitest" || have("@cloudflare/vitest-pool-workers"))
       skip.add("@cloudflare/vitest-plugin");
+    // Never force typescript@7 onto a monorepo that already pins TS elsewhere.
+    if (haveTypescriptAnywhere()) skip.add("typescript");
     const missing = DEV_DEPS.filter((d) => !have(d.name) && !skip.has(d.name));
     if (!opts.install)
       add(
@@ -340,9 +396,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     else if (missing.length === 0) add("skipped", "devDependencies already installed");
     else {
       const pm = detectPackageManager(root);
-      const [cmd, ...pmArgs] = INSTALL_CMD[pm] as [string, ...string[]];
+      const argv = installDevArgs(
+        pm,
+        root,
+        missing.map((m) => m.spec),
+      );
+      const [cmd, ...pmArgs] = argv as [string, ...string[]];
       // Windows needs the shell for the .cmd shim; no spec contains a cmd metacharacter.
-      const r = spawnSync(cmd, [...pmArgs, ...missing.map((m) => m.spec)], {
+      const r = spawnSync(cmd, pmArgs, {
         cwd: root,
         stdio: "inherit",
         shell: process.platform === "win32",
@@ -422,7 +483,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
 
   // 4. vitest.config.ts
   {
-    const wr = WRANGLER_NAMES.find((n) => existsSync(join(root, n)));
+    const found = findWranglerConfigs(root);
+    const wr = found[0] ?? WRANGLER_NAMES.find((n) => existsSync(join(root, n)));
+    const templates = findWranglerTemplates(root);
+    if (!wr && templates.length)
+      add(
+        "note",
+        `wrangler config only as template (${templates.join(", ")}): copy to wrangler.toml/json before ship dry-run`,
+      );
     const hasVitest = ["ts", "mts", "js", "mjs"].some((e) =>
       existsSync(join(root, `vitest.config.${e}`)),
     );

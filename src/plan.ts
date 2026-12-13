@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
 import { applyCrashRules } from "./crash.ts";
@@ -55,6 +55,54 @@ interface WranglerInfo {
 }
 
 export const WRANGLER_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+const WRANGLER_NAME_SET = new Set(WRANGLER_NAMES);
+/** Template / example names that are not a real Worker config yet. */
+const WRANGLER_TEMPLATE_RE = /^wrangler\.(?:toml|jsonc?)\.(?:template|example|sample)$/i;
+
+/**
+ * Walk the tree for on-disk wrangler configs (includes gitignored files; skips node_modules).
+ * Sorted shallow-first so a root Worker wins over nested ones for init defaults.
+ */
+export function findWranglerConfigs(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const childRel = rel ? posix.join(rel, e.name) : e.name;
+      if (e.isDirectory()) walk(join(dir, e.name), childRel);
+      else if (e.isFile() && WRANGLER_NAME_SET.has(e.name)) out.push(childRel);
+    }
+  };
+  walk(root, "");
+  return out.sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
+}
+
+/** On-disk wrangler.*.template / .example / .sample paths (repo-relative). */
+export function findWranglerTemplates(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const childRel = rel ? posix.join(rel, e.name) : e.name;
+      if (e.isDirectory()) walk(join(dir, e.name), childRel);
+      else if (e.isFile() && WRANGLER_TEMPLATE_RE.test(e.name)) out.push(childRel);
+    }
+  };
+  walk(root, "");
+  return out.sort(cmp);
+}
 
 function readWrangler(root: string, rel: string): WranglerInfo {
   const text = readFileSync(join(root, rel), "utf8");
@@ -113,14 +161,20 @@ export function dryRunConfigs(
   return { run, skipped };
 }
 
-/** Repo-relative wrangler configs: `config.wranglerConfigs`, else every tracked one, root first. */
+/**
+ * Repo-relative wrangler configs: `config.wranglerConfigs`, else union of git-listed and on-disk
+ * (so gitignored `wrangler.toml` still dry-runs), root first.
+ */
 export function wranglerConfigs(root: string, config: FlaregateConfig): string[] {
   if (config.wranglerConfigs)
     return config.wranglerConfigs.filter((f) => existsSync(join(root, f)));
   const names = new Set(WRANGLER_NAMES);
-  return listFiles(root)
-    .filter((f) => names.has(posix.basename(f)) && !f.split("/").includes("node_modules"))
-    .sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
+  const fromGit = listFiles(root).filter(
+    (f) => names.has(posix.basename(f)) && !f.split("/").includes("node_modules"),
+  );
+  return [...new Set([...fromGit, ...findWranglerConfigs(root)])].sort(
+    (a, b) => a.split("/").length - b.split("/").length || cmp(a, b),
+  );
 }
 
 function findDeletedImporters(

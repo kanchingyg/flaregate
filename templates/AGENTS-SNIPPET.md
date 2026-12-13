@@ -1,6 +1,6 @@
 ## flaregate (test gate)
 
-- After every edit run `bun run {{check}}` (or `bun run flaregate -- hook check` from a Cursor/OpenCode/shell hook). Never run the full test suite inside the edit loop.
+- After every edit run `bun run {{check}}` (or `bun run flaregate -- hook check` from a Cursor/OpenCode/shell hook). Never run the full test suite inside the edit loop. If the script is `fg:check`, that is the gate — do **not** run a legacy repo `check` script instead.
 - **Never** run raw `tsc`, `bun run types`, or any full-repo typecheck while editing — that is what `bun run {{check}}` is for (affected lint/tests + cached typecheck). Full typecheck lives in `bun run {{ship}}` only.
 - Before reporting done or pushing run `bun run {{ship}}` locally. Never skip it. Flaregate does **not** run in GitHub Actions or Workers Builds — it is dev-side only.
 - flaregate is not a dependency: it runs through the pinned `bunx` in the `flaregate` script, so deploy builds never install it. Use **`bun` / `bunx` only** — never `npm` / `npx` for flaregate. Never `bunx flaregate` without the github pin (unrelated package name); re-pin with `bun run flaregate -- init --no-install --ref <sha>`. Never run flaregate when `WORKERS_CI=1`.

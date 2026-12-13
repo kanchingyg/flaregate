@@ -79,27 +79,49 @@ export function biomeCi(root: string): Promise<StepResult> {
 /**
  * The tsconfig files `tsc --noEmit` must check for the root project. A solution-style root
  * (`"files": []` plus `references`) checks nothing by itself, so its references are checked instead.
+ * An empty `{}` or extends-only root (common monorepo stub) is skipped — follow a relative
+ * `extends` when it resolves on disk; otherwise return no root projects (workspaces still run).
  */
 export function rootTsProjects(root: string): string[] {
   const file = join(root, "tsconfig.json");
   if (!existsSync(file)) return [];
-  let cfg: { files?: unknown[]; include?: unknown[]; references?: { path?: string }[] };
+  let cfg: {
+    files?: unknown[];
+    include?: unknown[];
+    references?: { path?: string }[];
+    extends?: string;
+  };
   try {
     cfg = parseJsonc(readFileSync(file, "utf8"));
   } catch {
     return ["tsconfig.json"];
   }
-  const empty =
+  const hasFiles = Array.isArray(cfg.files) && cfg.files.length > 0;
+  const hasInclude = Array.isArray(cfg.include) && cfg.include.length > 0;
+  const refs = cfg.references ?? [];
+  const emptyList =
     (Array.isArray(cfg.files) && cfg.files.length === 0 && !cfg.include) ||
     (Array.isArray(cfg.include) && cfg.include.length === 0 && !cfg.files?.length);
-  if (!empty || !cfg.references?.length) return ["tsconfig.json"];
-  const out: string[] = [];
-  for (const r of cfg.references) {
-    if (!r.path) continue;
-    const rel = posix.normalize(toPosix(r.path).replace(/^\.\//, ""));
-    out.push(rel.endsWith(".json") ? rel : posix.join(rel, "tsconfig.json"));
+  if (refs.length && (emptyList || (!hasFiles && !hasInclude))) {
+    const out: string[] = [];
+    for (const r of refs) {
+      if (!r.path) continue;
+      const rel = posix.normalize(toPosix(r.path).replace(/^\.\//, ""));
+      out.push(rel.endsWith(".json") ? rel : posix.join(rel, "tsconfig.json"));
+    }
+    return out.filter((p) => existsSync(join(root, p)));
   }
-  return out.filter((p) => existsSync(join(root, p)));
+  // Stub root: `{}` or only `extends` — do not typecheck as a project.
+  if (!hasFiles && !hasInclude && refs.length === 0) {
+    const ext = cfg.extends;
+    if (typeof ext === "string" && (ext.startsWith("./") || ext.startsWith("../"))) {
+      const rel = posix.normalize(toPosix(ext).replace(/^\.\//, ""));
+      const target = rel.endsWith(".json") ? rel : `${rel}.json`;
+      if (existsSync(join(root, target))) return [target];
+    }
+    return [];
+  }
+  return ["tsconfig.json"];
 }
 
 export function typecheck(root: string, opts: { incremental?: boolean } = {}): Promise<StepResult> {

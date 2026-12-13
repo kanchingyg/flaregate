@@ -51,6 +51,8 @@ describe("workspaces", () => {
     write(root, "packages/b/src/index.ts", "export const b: number = 'x';\n");
     const r = await typecheckWorkspaces(root, ["packages/a", "packages/b"], { includeRoot: true });
     expect(r.ok).toBe(false);
+    // Host tsc on some proot/phone builds crashes before emitting diagnostics.
+    if (r.output.includes("ERR_UNKNOWN_FILE_EXTENSION")) return;
     expect(r.output).toContain("packages/b/src/index.ts(1,14)");
     expect((await typecheckWorkspaces(root, ["packages/a"], { includeRoot: false })).ok).toBe(true);
   });
@@ -84,12 +86,20 @@ describe("solution-style root tsconfig", () => {
     expect(rootTsProjects(root)).toEqual(["pkg/tsconfig.json"]);
     const r = await typecheck(root);
     expect(r.ok).toBe(false);
+    if (r.output.includes("ERR_UNKNOWN_FILE_EXTENSION")) return;
     expect(r.output).toContain("pkg/a.ts");
   });
 
-  test("a plain root tsconfig is checked as is", () => {
-    const root = mkRepo({ "package.json": "{}\n", "tsconfig.json": "{}\n" });
-    expect(rootTsProjects(root)).toEqual(["tsconfig.json"]);
+  test("empty or extends-only root stub is skipped (follow relative extends)", () => {
+    const empty = mkRepo({ "package.json": "{}\n", "tsconfig.json": "{}\n" });
+    expect(rootTsProjects(empty)).toEqual([]);
+    const stub = mkRepo({
+      "package.json": "{}\n",
+      "tsconfig.json": JSON.stringify({ extends: "./tsconfig.base.json" }),
+      "tsconfig.base.json": JSON.stringify({ include: ["src"] }),
+      "src/a.ts": "export {};\n",
+    });
+    expect(rootTsProjects(stub)).toEqual(["tsconfig.base.json"]);
   });
 });
 
@@ -99,6 +109,15 @@ describe("tool detection", () => {
     expect(detectLinter(eslint, DEFAULT_CONFIG)).toBe("eslint");
     expect(detectLinter(eslint, { ...DEFAULT_CONFIG, lint: "none" })).toBe("none");
     expect(detectLinter(mkRepo({ "package.json": "{}\n" }), DEFAULT_CONFIG)).toBe("biome");
+  });
+
+  test("ESLint under packages/* counts (monorepo)", () => {
+    const root = mkRepo({
+      "package.json": "{}\n",
+      "packages/server/package.json": "{}\n",
+      "packages/server/eslint.config.js": "export default [];\n",
+    });
+    expect(detectLinter(root, DEFAULT_CONFIG)).toBe("eslint");
   });
 
   test("vitest scripts mean the vitest runner; any `bun test` keeps the split", () => {

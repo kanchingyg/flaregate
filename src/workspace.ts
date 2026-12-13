@@ -75,9 +75,30 @@ export function hasEslintConfig(root: string): boolean {
   return ESLINT_CONFIGS.some((f) => existsSync(join(root, f)));
 }
 
+/** Root plus one-level monorepo package dirs where ESLint often lives. */
+function eslintSearchDirs(root: string): string[] {
+  const dirs = [root];
+  for (const top of ["packages", "apps", "worker", "workers"]) {
+    const base = join(root, top);
+    if (!existsSync(base)) continue;
+    if (top === "worker" || top === "workers") {
+      dirs.push(base);
+      continue;
+    }
+    try {
+      for (const e of readdirSync(base, { withFileTypes: true })) {
+        if (e.isDirectory()) dirs.push(join(base, e.name));
+      }
+    } catch {
+      /* skip */
+    }
+  }
+  return dirs;
+}
+
 export function detectLinter(root: string, config: FlaregateConfig): "biome" | "eslint" | "none" {
   if (config.lint !== "auto") return config.lint;
-  return hasEslintConfig(root) ? "eslint" : "biome";
+  return eslintSearchDirs(root).some((d) => hasEslintConfig(d)) ? "eslint" : "biome";
 }
 
 export function detectTestRunner(root: string, config: FlaregateConfig): "split" | "vitest" {

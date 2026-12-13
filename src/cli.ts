@@ -15,7 +15,7 @@ const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
 Usage: flaregate <command> [options]
 
 Commands:
-  init [--no-install] [--ref <sha>]          Set up scripts (pinned npx), Claude hook, biome, docs
+  init [--no-install] [--ref <sha>]          Set up scripts (pinned bunx), Claude hook, biome, docs
   check [--base <ref>]                       Lint, typecheck and test only the infected files
   ship                                       Full local gate: ci lint, tsc, all tests, dry-run
   verify [sha] [--repo o/r] [--timeout s] [--grace s]

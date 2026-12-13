@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG } from "../src/config.ts";
-import { dryRunConfigs, wranglerConfigs } from "../src/plan.ts";
+import { dryRunConfigs, findWranglerConfigs, wranglerConfigs } from "../src/plan.ts";
 import { cleanup, commitAll, mkRepo, plan, TSCONFIG, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -182,6 +182,17 @@ describe("several Workers", () => {
     expect(
       wranglerConfigs(root, { ...DEFAULT_CONFIG, wranglerConfigs: ["wrangler.jsonc"] }),
     ).toEqual(["wrangler.jsonc"]);
+  });
+
+  test("finds gitignored on-disk wrangler.toml", () => {
+    const root = mkRepo({
+      ...base(),
+      ".gitignore": "wrangler.toml\n",
+      "wrangler.toml": 'name = "secret"\nmain = "src/index.ts"\n',
+      "src/index.ts": "export default { fetch() { return new Response('ok'); } };\n",
+    });
+    expect(findWranglerConfigs(root)).toContain("wrangler.toml");
+    expect(wranglerConfigs(root, DEFAULT_CONFIG)).toContain("wrangler.toml");
   });
 
   test("a nested config's main (relative to the config) drives the entry edge", () => {

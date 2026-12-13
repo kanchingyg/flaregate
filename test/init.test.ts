@@ -1,7 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyBaseline, detectPackageManager, runInit } from "../src/commands/init.ts";
+import {
+  applyBaseline,
+  detectPackageManager,
+  installDevArgs,
+  isWorkspaceRoot,
+  runInit,
+} from "../src/commands/init.ts";
 import { cleanup, git, mkRepo, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -49,7 +55,7 @@ describe("init", () => {
 
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
-    expect(pkg.scripts.ship).toBe("bun run -s flaregate -- ship");
+    expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
     expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#main");
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
@@ -169,12 +175,12 @@ describe("package manager detection", () => {
     expect(pkg.devDependencies).toEqual({ x: "1" });
     expect(pkg.trustedDependencies).toBeUndefined();
     expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#abc123");
-    expect(pkg.scripts.check).toBe("bun run -s flaregate -- check");
+    expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
     expect(pkg.scripts.lint).toBe("eslint .");
     const cmds = JSON.parse(
       readFileSync(join(root, ".claude/settings.json"), "utf8"),
     ).hooks.Stop.flatMap((e: { hooks: { command: string }[] }) => e.hooks.map((h) => h.command));
-    expect(cmds).toEqual(["node ux.mjs", "bun run -s flaregate -- hook stop"]);
+    expect(cmds).toEqual(["node ux.mjs", "bun run --silent flaregate -- hook stop"]);
     runInit(root, { install: false, ref: "def456" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
       "bunx -y github:kanchingyg/flaregate#def456",
@@ -199,12 +205,12 @@ describe("package manager detection", () => {
     runInit(root, { install: false, ref: "abc123" });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#abc123");
-    expect(pkg.scripts.check).toBe("bun run -s flaregate -- check");
-    expect(pkg.scripts.ship).toBe("bun run -s flaregate -- ship");
+    expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
+    expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
     const cmds = JSON.parse(
       readFileSync(join(root, ".claude/settings.json"), "utf8"),
     ).hooks.Stop.flatMap((e: { hooks: { command: string }[] }) => e.hooks.map((h) => h.command));
-    expect(cmds).toEqual(["bun run -s flaregate -- hook stop"]);
+    expect(cmds).toEqual(["bun run --silent flaregate -- hook stop"]);
   });
 
   test("a full commit SHA is pinned as a 12-char prefix", () => {
@@ -282,9 +288,9 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     const items = runInit(root, { install: false, ref: "abc123" });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     for (const [k, v] of Object.entries(scripts)) expect(pkg.scripts[k]).toBe(v);
-    expect(pkg.scripts["fg:check"]).toBe("bun run -s flaregate -- check");
-    expect(pkg.scripts["fg:verify"]).toBe("bun run -s flaregate -- verify");
-    expect(pkg.scripts.ship).toBe("bun run -s flaregate -- ship");
+    expect(pkg.scripts["fg:check"]).toBe("bun run --silent flaregate -- check");
+    expect(pkg.scripts["fg:verify"]).toBe("bun run --silent flaregate -- verify");
+    expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
     expect(pkg.scripts["test:worker"]).toBeUndefined();
     expect(pkg.devDependencies).toBeUndefined();
     expect(existsSync(join(root, "biome.json"))).toBe(false);
@@ -318,5 +324,89 @@ describe("init without worker tests", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.ship).toBeDefined();
     expect(pkg.scripts["test:worker"]).toBeUndefined();
+  });
+});
+
+describe("init ponytail helpers", () => {
+  test("pnpm workspace install uses -Dw", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"] }),
+      "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+      "packages/a/package.json": JSON.stringify({ name: "a" }),
+    });
+    expect(isWorkspaceRoot(root)).toBe(true);
+    expect(installDevArgs("pnpm", root, ["typescript@7"])).toEqual([
+      "pnpm",
+      "add",
+      "-Dw",
+      "typescript@7",
+    ]);
+    expect(installDevArgs("bun", root, ["wrangler"])).toEqual(["bun", "add", "-d", "wrangler"]);
+  });
+
+  test("skips typescript@7 when a workspace already has typescript", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({
+        name: "root",
+        workspaces: ["packages/*"],
+        devDependencies: {
+          "@biomejs/biome": "2.6.10",
+          wrangler: "4",
+          vitest: "5",
+          "@cloudflare/vitest-plugin": "1",
+        },
+      }),
+      "packages/a/package.json": JSON.stringify({
+        name: "a",
+        devDependencies: { typescript: "5.7.2" },
+      }),
+    });
+    const items = runInit(root, { install: false });
+    const needed = items.find((i) => i.text.startsWith("install skipped"));
+    expect(needed?.text ?? "").not.toContain("typescript@7");
+    expect(needed?.text ?? "").toContain("nothing");
+  });
+
+  test("migrates bun run -s gate scripts to --silent", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({
+        scripts: {
+          flaregate: "bunx -y github:kanchingyg/flaregate#old",
+          check: "bun run -s flaregate -- check",
+          ship: "bun run -s flaregate -- ship",
+        },
+      }),
+      ".claude/settings.json": JSON.stringify({
+        hooks: {
+          Stop: [{ hooks: [{ type: "command", command: "bun run -s flaregate -- hook stop" }] }],
+        },
+      }),
+    });
+    runInit(root, { install: false, ref: "abc123" });
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
+    expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
+    const cmds = JSON.parse(
+      readFileSync(join(root, ".claude/settings.json"), "utf8"),
+    ).hooks.Stop.flatMap((e: { hooks: { command: string }[] }) => e.hooks.map((h) => h.command));
+    expect(cmds).toEqual(["bun run --silent flaregate -- hook stop"]);
+  });
+
+  test("notes template-only wrangler layouts", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({ name: "x" }),
+      "wrangler.toml.template": 'name = "x"\n',
+    });
+    const items = runInit(root, { install: false });
+    expect(items.some((i) => i.text.includes("wrangler.toml.template"))).toBe(true);
+  });
+
+  test("yells when fg:check is used because check already exists", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({ scripts: { check: "eslint ." } }),
+      "eslint.config.js": "export default [];\n",
+    });
+    const items = runInit(root, { install: false });
+    expect(items.some((i) => i.text.includes('EXISTING "check" script kept'))).toBe(true);
   });
 });
