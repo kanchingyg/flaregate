@@ -514,7 +514,7 @@ function applyCrashRules(ctx) {
   if (seeded.size)
     edges.push(`crash-ruleset -> ${seeded.size} test(s)`);
   return {
-    tests: [...seeded].sort(),
+    tests: [...seeded].sort((a, b) => a.localeCompare(b)),
     edges,
     warnings,
     fullSweep,
@@ -2255,7 +2255,7 @@ function findModuleMutableState(path, text) {
       continue;
     if (stmt.kind !== "let" && stmt.kind !== "var")
       continue;
-    for (const d of stmt.declarations ?? []) {
+    for (const d of stmt.declarations) {
       const id = d.id;
       const name = id?.type === "Identifier" ? String(id.name) : "";
       if (!name || /^[A-Z0-9_]+$/.test(name))
@@ -2286,7 +2286,7 @@ function findUserControlledFetch(path, text) {
     const callee = n.callee;
     if (callee.type !== "Identifier" || callee.name !== "fetch")
       return;
-    const arg = n.arguments?.[0];
+    const arg = n.arguments[0];
     if (!arg)
       return;
     const snippet = text.slice(arg.start ?? 0, (arg.start ?? 0) + 80);

@@ -77,7 +77,10 @@ describe("wrangler vars secrets", () => {
       'binding = "DB"',
     ].join("\n");
     const f = findWranglerSecrets("wrangler.toml", text);
-    expect(f.map((l) => l.message.split(" ")[0])).toEqual(["wrangler.toml:4:1", "wrangler.toml:7:1"]);
+    expect(f.map((l) => l.message.split(" ")[0])).toEqual([
+      "wrangler.toml:4:1",
+      "wrangler.toml:7:1",
+    ]);
   });
 });
 

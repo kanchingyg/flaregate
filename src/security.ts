@@ -167,7 +167,7 @@ export function findModuleMutableState(path: string, text: string): SecurityFind
   for (const stmt of body) {
     if (stmt.type !== "VariableDeclaration") continue;
     if (stmt.kind !== "let" && stmt.kind !== "var") continue;
-    for (const d of (stmt.declarations as Node[]) ?? []) {
+    for (const d of stmt.declarations as Node[]) {
       const id = d.id as Node | undefined;
       const name = id?.type === "Identifier" ? String(id.name) : "";
       if (!name || /^[A-Z0-9_]+$/.test(name)) continue; // CONST-like skipped
@@ -198,7 +198,7 @@ export function findUserControlledFetch(path: string, text: string): SecurityFin
     if (n.type !== "CallExpression") return;
     const callee = n.callee as Node;
     if (callee.type !== "Identifier" || callee.name !== "fetch") return;
-    const arg = (n.arguments as Node[])?.[0];
+    const arg = (n.arguments as Node[])[0];
     if (!arg) return;
     const snippet = text.slice(arg.start ?? 0, (arg.start ?? 0) + 80);
     if (
@@ -253,7 +253,8 @@ export function runSecurityScan(
     findings.push({
       message: `package.json:1:1 no committed lockfile (${LOCKFILES.slice(0, 2).join(" / ")} …)`,
       fix: `Run your package manager install and commit the lockfile (package-lock.json / bun.lock / …) so Workers Builds can \`npm ci\` / frozen installs.`,
-      prove: "Push and confirm Workers Builds install uses the lockfile; \`flaregate verify\` should see a green check run.",
+      prove:
+        "Push and confirm Workers Builds install uses the lockfile; `flaregate verify` should see a green check run.",
     });
   }
 

@@ -117,8 +117,7 @@ export function loadConfig(repoRoot: string): FlaregateConfig {
     ...DEFAULT_CONFIG.crashRules,
     ...(user.crashRules ?? {}),
     globs: user.crashRules?.globs ?? DEFAULT_CONFIG.crashRules?.globs,
-    regressionGlobs:
-      user.crashRules?.regressionGlobs ?? DEFAULT_CONFIG.crashRules?.regressionGlobs,
+    regressionGlobs: user.crashRules?.regressionGlobs ?? DEFAULT_CONFIG.crashRules?.regressionGlobs,
   };
   return {
     ...DEFAULT_CONFIG,

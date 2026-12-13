@@ -24,8 +24,7 @@ export interface CrashSeedResult {
   orphanErrors: string[];
 }
 
-const DEFAULT_REGRESSION =
-  "**/*.{cfreplay,flaredump}.worker.{test,spec}.{ts,tsx,mts,js,mjs}";
+const DEFAULT_REGRESSION = "**/*.{cfreplay,flaredump}.worker.{test,spec}.{ts,tsx,mts,js,mjs}";
 
 /** Resolves crashRules with opinionated defaults. */
 export function crashRulesOf(config: FlaregateConfig): CrashRules {
@@ -125,8 +124,7 @@ function captureStem(path: string): string {
 function regressionMatchesCapture(testPath: string, capturePath: string): boolean {
   const stem = captureStem(capturePath).toLowerCase();
   const base = posix.basename(testPath).toLowerCase();
-  if (base.includes(stem) && (base.includes("cfreplay") || base.includes("flaredump")))
-    return true;
+  if (base.includes(stem) && (base.includes("cfreplay") || base.includes("flaredump"))) return true;
   // Same directory, any flaredump/cfreplay worker test next to the capture.
   if (posix.dirname(testPath) === posix.dirname(capturePath)) {
     if (/\.(cfreplay|flaredump)\.worker\.(test|spec)\./.test(base)) return true;
@@ -204,7 +202,9 @@ export function applyCrashRules(ctx: CrashSeedContext): CrashSeedResult {
     const over = stackFiles.length > rules.maxAffectedFiles;
     if (over) {
       if (rules.oversize === "full-sweep") {
-        fullSweep.push(`crash oversize ${cap} (${stackFiles.length} files > ${rules.maxAffectedFiles})`);
+        fullSweep.push(
+          `crash oversize ${cap} (${stackFiles.length} files > ${rules.maxAffectedFiles})`,
+        );
       } else if (rules.oversize === "full-worker") {
         let n = 0;
         for (const main of ctx.workerMains) {
@@ -255,7 +255,7 @@ export function applyCrashRules(ctx: CrashSeedContext): CrashSeedResult {
   if (seeded.size) edges.push(`crash-ruleset -> ${seeded.size} test(s)`);
 
   return {
-    tests: [...seeded].sort(),
+    tests: [...seeded].sort((a, b) => a.localeCompare(b)),
     edges,
     warnings,
     fullSweep,

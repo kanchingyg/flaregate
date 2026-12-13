@@ -365,7 +365,9 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       ].find((f) => graph.files.has(f));
       if (!mainFile) return workerAll;
       const mainClosure = fwdClosure(mainFile);
-      return workerAll.filter((t) => [...fwdClosure(t)].some((f) => mainClosure.has(f) || f === mainFile));
+      return workerAll.filter((t) =>
+        [...fwdClosure(t)].some((f) => mainClosure.has(f) || f === mainFile),
+      );
     },
   });
   for (const t of crash.tests) infected.add(t);

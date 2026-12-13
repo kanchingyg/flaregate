@@ -119,7 +119,14 @@ describe("output modes", () => {
     const j = JSON.parse(out) as {
       ok: boolean;
       tests: { total: number };
-      steps: { name: string; ok: boolean; skipped: boolean; ms: number; errors: string[] }[];
+      steps: {
+        name: string;
+        ok: boolean;
+        skipped: boolean;
+        ms: number;
+        errors: string[];
+        fixes: string[];
+      }[];
     };
     expect(j.ok).toBe(false);
     expect(j.tests.total).toBe(3);

@@ -14,7 +14,10 @@ describe("stackFilesFromCapture", () => {
     const json = JSON.stringify({
       error: { stack: "Error: boom\n    at h (src/index.ts:10:5)\n    at g (src/lib/db.ts:2:1)" },
     });
-    expect(stackFilesFromCapture(json).sort()).toEqual(["src/index.ts", "src/lib/db.ts"]);
+    expect(stackFilesFromCapture(json).toSorted((a, b) => a.localeCompare(b))).toEqual([
+      "src/index.ts",
+      "src/lib/db.ts",
+    ]);
   });
 });
 
