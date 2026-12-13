@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -102,11 +102,14 @@ export function rootTsProjects(root: string): string[] {
   return out.filter((p) => existsSync(join(root, p)));
 }
 
-export function typecheck(root: string): Promise<StepResult> {
+export function typecheck(
+  root: string,
+  opts: { incremental?: boolean } = {},
+): Promise<StepResult> {
   if (!existsSync(join(root, "tsconfig.json"))) {
     return Promise.resolve(skipped("tsc", "no tsconfig.json"));
   }
-  return tscProjects(root, rootTsProjects(root));
+  return tscProjects(root, rootTsProjects(root), opts);
 }
 
 export function bunTests(
@@ -203,21 +206,27 @@ export function eslintCheck(root: string, files: string[] | "all"): Promise<Step
 export function typecheckWorkspaces(
   root: string,
   dirs: string[],
-  opts: { includeRoot: boolean },
+  opts: { includeRoot: boolean; incremental?: boolean },
 ): Promise<StepResult> {
   const targets = dirs
     .map((d) => posix.join(d, "tsconfig.json"))
     .filter((p) => existsSync(join(root, p)));
   if (opts.includeRoot)
     for (const p of rootTsProjects(root)) if (!targets.includes(p)) targets.unshift(p);
-  return tscProjects(root, targets);
+  return tscProjects(root, targets, opts);
 }
 
 /** `tsc --noEmit -p <tsconfig>` for each project, a few at a time, with repo-relative paths. */
-async function tscProjects(root: string, projects: string[]): Promise<StepResult> {
+async function tscProjects(
+  root: string,
+  projects: string[],
+  opts: { incremental?: boolean } = {},
+): Promise<StepResult> {
   if (projects.length === 0) return skipped("tsc", "no affected project with a tsconfig.json");
   const bin = resolveTsc(root, root);
   if (!bin) return fail("tsc", "typescript is not installed (run: flaregate init)");
+  const cacheDir = join(root, ".cache/flaregate/tsc");
+  if (opts.incremental) mkdirSync(cacheDir, { recursive: true });
   const start = performance.now();
   const results: StepResult[] = [];
   const queue = [...projects];
@@ -228,12 +237,18 @@ async function tscProjects(root: string, projects: string[]): Promise<StepResult
         const dir = posix.dirname(p);
         const cwd = join(root, dir);
         const wsBin = resolveTsc(cwd, root) ?? bin;
-        const r = await run(
-          "tsc",
-          node,
-          [wsBin, "--noEmit", "--pretty", "false", "-p", posix.basename(p)],
-          { cwd },
-        );
+        const args = [wsBin, "--noEmit", "--pretty", "false", "-p", posix.basename(p)];
+        if (opts.incremental) {
+          // Stable per-project cache so `check` remembers the last run; `ship` skips this.
+          const id = p.replace(/[^A-Za-z0-9._-]+/g, "__");
+          args.push(
+            "--incremental",
+            "true",
+            "--tsBuildInfoFile",
+            join(cacheDir, `${id}.tsbuildinfo`),
+          );
+        }
+        const r = await run("tsc", node, args, { cwd });
         // tsc prints paths relative to its cwd: prefix them so they are repo-relative.
         const output =
           dir === "." ? r.output : r.output.replace(/^(?=\S[^\n]*\(\d+,\d+\): )/gm, `${dir}/`);

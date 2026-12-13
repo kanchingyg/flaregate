@@ -1314,7 +1314,7 @@ function emit(opts, mode, write = {
 }
 
 // src/runner.ts
-import { existsSync as existsSync8, readFileSync as readFileSync8, realpathSync as realpathSync2 } from "node:fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync8, realpathSync as realpathSync2 } from "node:fs";
 import { createRequire as createRequire2 } from "node:module";
 import { availableParallelism } from "node:os";
 import { dirname as dirname5, join as join8, posix as posix5 } from "node:path";
@@ -1398,11 +1398,11 @@ function rootTsProjects(root) {
   }
   return out.filter((p) => existsSync8(join8(root, p)));
 }
-function typecheck(root) {
+function typecheck(root, opts = {}) {
   if (!existsSync8(join8(root, "tsconfig.json"))) {
     return Promise.resolve(skipped("tsc", "no tsconfig.json"));
   }
-  return tscProjects(root, rootTsProjects(root));
+  return tscProjects(root, rootTsProjects(root), opts);
 }
 function bunTests(root, files, allBunFiles) {
   const list = files === "all" ? allBunFiles : files;
@@ -1477,14 +1477,17 @@ function typecheckWorkspaces(root, dirs, opts) {
       if (!targets.includes(p))
         targets.unshift(p);
   }
-  return tscProjects(root, targets);
+  return tscProjects(root, targets, opts);
 }
-async function tscProjects(root, projects) {
+async function tscProjects(root, projects, opts = {}) {
   if (projects.length === 0)
     return skipped("tsc", "no affected project with a tsconfig.json");
   const bin = resolveTsc(root, root);
   if (!bin)
     return fail("tsc", "typescript is not installed (run: flaregate init)");
+  const cacheDir = join8(root, ".cache/flaregate/tsc");
+  if (opts.incremental)
+    mkdirSync4(cacheDir, { recursive: true });
   const start = performance.now();
   const results = [];
   const queue = [...projects];
@@ -1494,7 +1497,12 @@ async function tscProjects(root, projects) {
       const dir = posix5.dirname(p);
       const cwd = join8(root, dir);
       const wsBin = resolveTsc(cwd, root) ?? bin;
-      const r = await run("tsc", node, [wsBin, "--noEmit", "--pretty", "false", "-p", posix5.basename(p)], { cwd });
+      const args = [wsBin, "--noEmit", "--pretty", "false", "-p", posix5.basename(p)];
+      if (opts.incremental) {
+        const id = p.replace(/[^A-Za-z0-9._-]+/g, "__");
+        args.push("--incremental", "true", "--tsBuildInfoFile", join8(cacheDir, `${id}.tsbuildinfo`));
+      }
+      const r = await run("tsc", node, args, { cwd });
       const output = dir === "." ? r.output : r.output.replace(/^(?=\S[^\n]*\(\d+,\d+\): )/gm, `${dir}/`);
       results.push({ ...r, output });
     }
@@ -1581,8 +1589,9 @@ async function runCheck(root, opts) {
   const lint = linter === "eslint" ? await eslintCheck(root, plan.lintFiles) : linter === "biome" ? await biomeCheck(root, plan.lintFiles, { write: true }) : skipped("lint", "lint: none");
   const rest = await Promise.all([
     plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.affected, {
-      includeRoot: plan.affected.some((f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`)))
-    }) : typecheck(root),
+      includeRoot: plan.affected.some((f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`))),
+      incremental: true
+    }) : typecheck(root, { incremental: true }),
     ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, plan.tests.worker, plan.projects)] : [
       bunTests(root, plan.tests.bun, plan.allTests.bun),
       workerTests(root, plan.tests.worker)
@@ -1609,7 +1618,7 @@ async function checkCommand(root, opts) {
 }
 
 // src/commands/hook.ts
-import { mkdirSync as mkdirSync4, readFileSync as readFileSync9, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync5, readFileSync as readFileSync9, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { dirname as dirname6, join as join9 } from "node:path";
 async function hookCommand(root, which) {
   if (process.env.FLAREGATE_DISABLE === "1")
@@ -1669,7 +1678,7 @@ ${out.summary}
 `);
       return resetBlocks(blocks);
     }
-    mkdirSync4(dirname6(blocks), { recursive: true });
+    mkdirSync5(dirname6(blocks), { recursive: true });
     writeFileSync4(blocks, String(n));
     const reason = `${formatFailures(out.results, "compact")}
 
@@ -1703,7 +1712,7 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync as existsSync9,
-  mkdirSync as mkdirSync5,
+  mkdirSync as mkdirSync6,
   readFileSync as readFileSync10,
   writeFileSync as writeFileSync5
 } from "node:fs";
@@ -1711,8 +1720,8 @@ import { dirname as dirname7, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 var REPO_SPEC = "github:kanchingyg/flaregate";
 var TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
-var runner = (ref = "main") => `npx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
-var isRunner = (s) => s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
+var runner = (ref = "main") => `bunx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
+var isRunner = (s) => /^(?:bunx|npx) -y /.test(s) && (s.includes(REPO_SPEC) || s.includes(TARBALL));
 function templatesDir() {
   let dir = dirname7(fileURLToPath(import.meta.url));
   for (let i = 0;i < 5; i++) {
@@ -1737,7 +1746,7 @@ function writeSafe(file, content) {
     return "unchanged";
   if (exists)
     backup(file);
-  mkdirSync5(dirname7(file), { recursive: true });
+  mkdirSync6(dirname7(file), { recursive: true });
   writeFileSync5(file, content);
   return exists ? "updated" : "created";
 }
@@ -1768,11 +1777,12 @@ function writeJsonIfChanged(file, before, after, indent) {
 `);
   return true;
 }
+var GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run -s flaregate -- )/;
 var scriptsFor = (ref) => ({
   flaregate: runner(ref),
-  check: "npm run -s flaregate -- check",
-  ship: "npm run -s flaregate -- ship",
-  verify: "npm run -s flaregate -- verify",
+  check: "bun run -s flaregate -- check",
+  ship: "bun run -s flaregate -- ship",
+  verify: "bun run -s flaregate -- verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
   "test:worker": "vitest run .worker."
@@ -1806,8 +1816,11 @@ function detectPackageManager(root) {
     return "yarn";
   return "npm";
 }
-var CLAUDE_STOP = "npm run -s flaregate -- hook stop";
-var LEGACY_STOP = ["npx --no-install flaregate hook stop"];
+var CLAUDE_STOP = "bun run -s flaregate -- hook stop";
+var LEGACY_STOP = [
+  "npx --no-install flaregate hook stop",
+  "npm run -s flaregate -- hook stop"
+];
 function hasHook(list, command) {
   if (!Array.isArray(list))
     return false;
@@ -1895,7 +1908,7 @@ function runInit(root, opts) {
       delete wanted["test:worker"];
     for (const k of ["check", "ship", "verify"]) {
       const cur = scripts[k];
-      if (typeof cur === "string" && !/^(?:flaregate |npm run -s flaregate -- )/.test(cur)) {
+      if (typeof cur === "string" && !GATE_SCRIPT.test(cur)) {
         wanted[`fg:${k}`] = wanted[k];
         delete wanted[k];
       }
@@ -1903,7 +1916,7 @@ function runInit(root, opts) {
     for (const k of ["check", "ship", "verify"])
       gateNames[k] = k in wanted ? k : `fg:${k}`;
     for (const [k, v] of Object.entries(wanted)) {
-      const ours = k in scripts && typeof scripts[k] === "string" && (k === "flaregate" ? isRunner(scripts[k]) : /^flaregate /.test(scripts[k]));
+      const ours = k in scripts && typeof scripts[k] === "string" && (k === "flaregate" ? isRunner(scripts[k]) : GATE_SCRIPT.test(scripts[k]));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;
         added.push(k);
@@ -1936,7 +1949,7 @@ function runInit(root, opts) {
     writeJsonIfChanged(pkgPath, before, pkg, detectIndent(text));
     add(added.length ? "done" : "skipped", added.length ? `package.json scripts added: ${added.join(", ")}` : "package.json scripts already present");
     if (dropped)
-      add("done", "package.json: removed the flaregate dependency (it now runs via npx)");
+      add("done", "package.json: removed the flaregate dependency (it now runs via bunx)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
   }
@@ -2037,12 +2050,12 @@ function runInit(root, opts) {
     hooks.Stop = stop;
     const changed = writeJsonIfChanged(file, cur, next, detectIndent(text));
     add(changed ? "done" : "skipped", changed ? ".claude/settings.json hooks merged" : ".claude/settings.json hooks already present");
-    add("note", `Other agents (Cursor, OpenCode, OpenRouter tools): run \`npm run flaregate -- hook check\` after edits (exit 0/1); follow AGENTS.md for check/ship/verify`);
+    add("note", `Other agents (Cursor, OpenCode, OpenRouter tools): run \`bun run flaregate -- hook check\` after edits (exit 0/1); follow AGENTS.md for check/ship/verify`);
   }
   {
     const wf = join10(root, ".github", "workflows", "flaregate.yml");
     if (existsSync9(wf))
-      add("note", `.github/workflows/flaregate.yml is obsolete (ship is local-only): delete it; use \`npm run ${gateNames.ship}\` locally and \`npm run ${gateNames.verify}\` after push`);
+      add("note", `.github/workflows/flaregate.yml is obsolete (ship is local-only): delete it; use \`bun run ${gateNames.ship}\` locally and \`bun run ${gateNames.verify}\` after push`);
     const gate = join10(root, "scripts", "ci-gate.mjs");
     if (existsSync9(gate) && readFileSync10(gate, "utf8").includes("flaregate"))
       add("note", "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (flaregate is dev-side only)");
@@ -2092,7 +2105,7 @@ function hasWorkerTests(root) {
 }
 
 // src/devlog.ts
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6 } from "node:fs";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync7 } from "node:fs";
 import { dirname as dirname8, join as join11 } from "node:path";
 var CAP = 15;
 var DEVLOG_PATH = ".cache/flaregate/devlog.md";
@@ -2114,7 +2127,7 @@ function appendDevlog(root, plan, results) {
     ""
   ].join(`
 `);
-  mkdirSync6(dirname8(file), { recursive: true });
+  mkdirSync7(dirname8(file), { recursive: true });
   appendFileSync2(file, `${entry}
 `);
 }

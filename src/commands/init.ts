@@ -23,14 +23,14 @@ export interface InitOpts {
 export const REPO_SPEC = "github:kanchingyg/flaregate";
 const TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
 /**
- * flaregate is never a dependency: it runs through a pinned `npx`, so deploy builds never fetch it.
+ * flaregate is never a dependency: it runs through a pinned `bunx`, so deploy builds never fetch it.
  * A git spec so private-repo access uses the developer's git credentials. A full 40-char SHA is cut
- * to 12: npx can't install `github:…#<full sha>` ("GitFetcher requires an Arborist constructor").
+ * to 12: github fetchers choke on a bare 40-char sha in the URL fragment.
  */
 export const runner = (ref = "main"): string =>
-  `npx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
+  `bunx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
 const isRunner = (s: string): boolean =>
-  s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
+  /^(?:bunx|npx) -y /.test(s) && (s.includes(REPO_SPEC) || s.includes(TARBALL));
 
 export interface InitItem {
   status: "done" | "skipped" | "note";
@@ -101,11 +101,13 @@ function writeJsonIfChanged(
   return true;
 }
 
+const GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run -s flaregate -- )/;
+
 const scriptsFor = (ref?: string): Record<string, string> => ({
   flaregate: runner(ref),
-  check: "npm run -s flaregate -- check",
-  ship: "npm run -s flaregate -- ship",
-  verify: "npm run -s flaregate -- verify",
+  check: "bun run -s flaregate -- check",
+  ship: "bun run -s flaregate -- ship",
+  verify: "bun run -s flaregate -- verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
   "test:worker": "vitest run .worker.",
@@ -146,9 +148,12 @@ export function detectPackageManager(root: string): PackageManager {
   return "npm";
 }
 
-export const CLAUDE_STOP = "npm run -s flaregate -- hook stop";
+export const CLAUDE_STOP = "bun run -s flaregate -- hook stop";
 /** Hook commands written by older inits; replaced on re-run. */
-const LEGACY_STOP = ["npx --no-install flaregate hook stop"];
+const LEGACY_STOP = [
+  "npx --no-install flaregate hook stop",
+  "npm run -s flaregate -- hook stop",
+];
 
 function hasHook(list: unknown, command: string): boolean {
   if (!Array.isArray(list)) return false;
@@ -260,7 +265,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     // A gate command whose name the repo already uses for something else gets an `fg:` name.
     for (const k of ["check", "ship", "verify"]) {
       const cur = scripts[k];
-      if (typeof cur === "string" && !/^(?:flaregate |npm run -s flaregate -- )/.test(cur)) {
+      if (typeof cur === "string" && !GATE_SCRIPT.test(cur)) {
         wanted[`fg:${k}`] = wanted[k] as string;
         delete wanted[k];
       }
@@ -268,13 +273,11 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     for (const k of ["check", "ship", "verify"] as const)
       gateNames[k] = k in wanted ? k : `fg:${k}`;
     for (const [k, v] of Object.entries(wanted)) {
-      // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` needed the old devDependency).
+      // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` / npm→bun wrappers).
       const ours =
         k in scripts &&
         typeof scripts[k] === "string" &&
-        (k === "flaregate"
-          ? isRunner(scripts[k] as string)
-          : /^flaregate /.test(scripts[k] as string));
+        (k === "flaregate" ? isRunner(scripts[k] as string) : GATE_SCRIPT.test(scripts[k] as string));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;
         added.push(k);
@@ -310,7 +313,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         : "package.json scripts already present",
     );
     if (dropped)
-      add("done", "package.json: removed the flaregate dependency (it now runs via npx)");
+      add("done", "package.json: removed the flaregate dependency (it now runs via bunx)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
   }
@@ -464,7 +467,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     );
     add(
       "note",
-      `Other agents (Cursor, OpenCode, OpenRouter tools): run \`npm run flaregate -- hook check\` after edits (exit 0/1); follow AGENTS.md for check/ship/verify`,
+      `Other agents (Cursor, OpenCode, OpenRouter tools): run \`bun run flaregate -- hook check\` after edits (exit 0/1); follow AGENTS.md for check/ship/verify`,
     );
   }
 
@@ -475,7 +478,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     if (existsSync(wf))
       add(
         "note",
-        `.github/workflows/flaregate.yml is obsolete (ship is local-only): delete it; use \`npm run ${gateNames.ship}\` locally and \`npm run ${gateNames.verify}\` after push`,
+        `.github/workflows/flaregate.yml is obsolete (ship is local-only): delete it; use \`bun run ${gateNames.ship}\` locally and \`bun run ${gateNames.verify}\` after push`,
       );
     const gate = join(root, "scripts", "ci-gate.mjs");
     if (existsSync(gate) && readFileSync(gate, "utf8").includes("flaregate"))

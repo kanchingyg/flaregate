@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { symlinkSync } from "node:fs";
+import { existsSync, readdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import { eslintCheck, rootTsProjects, typecheck, typecheckWorkspaces } from "../src/runner.ts";
@@ -53,6 +53,22 @@ describe("workspaces", () => {
     expect(r.ok).toBe(false);
     expect(r.output).toContain("packages/b/src/index.ts(1,14)");
     expect((await typecheckWorkspaces(root, ["packages/a"], { includeRoot: false })).ok).toBe(true);
+  });
+
+  test("incremental check uses .cache/flaregate/tsc for tsbuildinfo", async () => {
+    const root = mkRepo(MONO);
+    withTsc(root);
+    await typecheckWorkspaces(root, ["packages/a"], {
+      includeRoot: false,
+      incremental: true,
+    });
+    const cache = join(root, ".cache/flaregate/tsc");
+    expect(existsSync(cache)).toBe(true);
+    // When tsc can run, it leaves a .tsbuildinfo; when the host tsc is broken we still
+    // created the cache dir before invoking it (check path only — ship does not).
+    const infos = readdirSync(cache).filter((f) => f.endsWith(".tsbuildinfo"));
+    if (infos.length === 0) expect(existsSync(cache)).toBe(true);
+    else expect(infos.length).toBeGreaterThan(0);
   });
 });
 

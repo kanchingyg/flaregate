@@ -49,8 +49,8 @@ describe("init", () => {
 
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
-    expect(pkg.scripts.ship).toBe("npm run -s flaregate -- ship");
-    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#main");
+    expect(pkg.scripts.ship).toBe("bun run -s flaregate -- ship");
+    expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#main");
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
     expect(pkg.scripts["test:worker"]).toBe("vitest run .worker.");
@@ -148,7 +148,7 @@ describe("package manager detection", () => {
     expect(detectPackageManager(root)).toBe("pnpm");
   });
 
-  test("migrates an old devDependency install to the pinned npx runner", () => {
+  test("migrates an old devDependency install to the pinned bunx runner", () => {
     const root = mkRepo({
       "package.json": JSON.stringify({
         scripts: { check: "flaregate check", lint: "eslint ." },
@@ -168,24 +168,50 @@ describe("package manager detection", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.devDependencies).toEqual({ x: "1" });
     expect(pkg.trustedDependencies).toBeUndefined();
-    expect(pkg.scripts.flaregate).toBe("npx -y github:kanchingyg/flaregate#abc123");
-    expect(pkg.scripts.check).toBe("npm run -s flaregate -- check");
+    expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#abc123");
+    expect(pkg.scripts.check).toBe("bun run -s flaregate -- check");
     expect(pkg.scripts.lint).toBe("eslint .");
     const cmds = JSON.parse(
       readFileSync(join(root, ".claude/settings.json"), "utf8"),
     ).hooks.Stop.flatMap((e: { hooks: { command: string }[] }) => e.hooks.map((h) => h.command));
-    expect(cmds).toEqual(["node ux.mjs", "npm run -s flaregate -- hook stop"]);
+    expect(cmds).toEqual(["node ux.mjs", "bun run -s flaregate -- hook stop"]);
     runInit(root, { install: false, ref: "def456" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "npx -y github:kanchingyg/flaregate#def456",
+      "bunx -y github:kanchingyg/flaregate#def456",
     );
+  });
+
+  test("migrates npm gate scripts and stop hook to bun", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({
+        scripts: {
+          flaregate: "npx -y github:kanchingyg/flaregate#old",
+          check: "npm run -s flaregate -- check",
+          ship: "npm run -s flaregate -- ship",
+        },
+      }),
+      ".claude/settings.json": JSON.stringify({
+        hooks: {
+          Stop: [{ hooks: [{ type: "command", command: "npm run -s flaregate -- hook stop" }] }],
+        },
+      }),
+    });
+    runInit(root, { install: false, ref: "abc123" });
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.scripts.flaregate).toBe("bunx -y github:kanchingyg/flaregate#abc123");
+    expect(pkg.scripts.check).toBe("bun run -s flaregate -- check");
+    expect(pkg.scripts.ship).toBe("bun run -s flaregate -- ship");
+    const cmds = JSON.parse(
+      readFileSync(join(root, ".claude/settings.json"), "utf8"),
+    ).hooks.Stop.flatMap((e: { hooks: { command: string }[] }) => e.hooks.map((h) => h.command));
+    expect(cmds).toEqual(["bun run -s flaregate -- hook stop"]);
   });
 
   test("a full commit SHA is pinned as a 12-char prefix", () => {
     const root = mkRepo({ "package.json": "{}\n" });
     runInit(root, { install: false, ref: "72dd82f2716f9b2f2c476e0a38a0ec9015005876" });
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "npx -y github:kanchingyg/flaregate#72dd82f2716f",
+      "bunx -y github:kanchingyg/flaregate#72dd82f2716f",
     );
   });
 
@@ -233,7 +259,7 @@ describe("cli", () => {
     );
     expect(r.exitCode).toBe(0);
     expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.flaregate).toBe(
-      "npx -y github:kanchingyg/flaregate#abc123",
+      "bunx -y github:kanchingyg/flaregate#abc123",
     );
   });
 });
@@ -256,9 +282,9 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     const items = runInit(root, { install: false, ref: "abc123" });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     for (const [k, v] of Object.entries(scripts)) expect(pkg.scripts[k]).toBe(v);
-    expect(pkg.scripts["fg:check"]).toBe("npm run -s flaregate -- check");
-    expect(pkg.scripts["fg:verify"]).toBe("npm run -s flaregate -- verify");
-    expect(pkg.scripts.ship).toBe("npm run -s flaregate -- ship");
+    expect(pkg.scripts["fg:check"]).toBe("bun run -s flaregate -- check");
+    expect(pkg.scripts["fg:verify"]).toBe("bun run -s flaregate -- verify");
+    expect(pkg.scripts.ship).toBe("bun run -s flaregate -- ship");
     expect(pkg.scripts["test:worker"]).toBeUndefined();
     expect(pkg.devDependencies).toBeUndefined();
     expect(existsSync(join(root, "biome.json"))).toBe(false);
@@ -271,8 +297,10 @@ describe("init on an ESLint + vitest-projects bun monorepo", () => {
     expect(staleItems.some((i) => i.text.includes("flaregate.yml is obsolete"))).toBe(true);
     expect(items.some((i) => i.text.includes(".claude/settings.json is gitignored"))).toBe(true);
     const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
-    expect(agents).toContain("`npm run fg:check`");
+    expect(agents).toContain("`bun run fg:check`");
+    expect(agents).toContain("run raw `tsc`");
     expect(agents).not.toContain("{{");
+    expect(agents).not.toMatch(/`npm run/);
     const once = readFileSync(join(root, "package.json"), "utf8");
     runInit(root, { install: false, ref: "abc123" });
     expect(readFileSync(join(root, "package.json"), "utf8")).toBe(once);

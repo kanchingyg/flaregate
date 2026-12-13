@@ -45,8 +45,9 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
           includeRoot: plan.affected.some(
             (f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`)),
           ),
+          incremental: true,
         })
-      : typecheck(root),
+      : typecheck(root, { incremental: true }),
     ...(plan.runner === "vitest" && !plan.projects
       ? [Promise.resolve(vitestListFailed())]
       : plan.projects
