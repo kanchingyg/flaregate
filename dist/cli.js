@@ -1817,10 +1817,7 @@ function detectPackageManager(root) {
   return "npm";
 }
 var CLAUDE_STOP = "bun run -s flaregate -- hook stop";
-var LEGACY_STOP = [
-  "npx --no-install flaregate hook stop",
-  "npm run -s flaregate -- hook stop"
-];
+var LEGACY_STOP = ["npx --no-install flaregate hook stop", "npm run -s flaregate -- hook stop"];
 function hasHook(list, command) {
   if (!Array.isArray(list))
     return false;

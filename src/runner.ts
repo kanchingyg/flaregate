@@ -102,10 +102,7 @@ export function rootTsProjects(root: string): string[] {
   return out.filter((p) => existsSync(join(root, p)));
 }
 
-export function typecheck(
-  root: string,
-  opts: { incremental?: boolean } = {},
-): Promise<StepResult> {
+export function typecheck(root: string, opts: { incremental?: boolean } = {}): Promise<StepResult> {
   if (!existsSync(join(root, "tsconfig.json"))) {
     return Promise.resolve(skipped("tsc", "no tsconfig.json"));
   }

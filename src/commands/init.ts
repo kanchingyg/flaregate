@@ -150,10 +150,7 @@ export function detectPackageManager(root: string): PackageManager {
 
 export const CLAUDE_STOP = "bun run -s flaregate -- hook stop";
 /** Hook commands written by older inits; replaced on re-run. */
-const LEGACY_STOP = [
-  "npx --no-install flaregate hook stop",
-  "npm run -s flaregate -- hook stop",
-];
+const LEGACY_STOP = ["npx --no-install flaregate hook stop", "npm run -s flaregate -- hook stop"];
 
 function hasHook(list: unknown, command: string): boolean {
   if (!Array.isArray(list)) return false;
@@ -277,7 +274,9 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       const ours =
         k in scripts &&
         typeof scripts[k] === "string" &&
-        (k === "flaregate" ? isRunner(scripts[k] as string) : GATE_SCRIPT.test(scripts[k] as string));
+        (k === "flaregate"
+          ? isRunner(scripts[k] as string)
+          : GATE_SCRIPT.test(scripts[k] as string));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;
         added.push(k);
