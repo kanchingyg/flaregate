@@ -27,12 +27,16 @@ export interface Plan {
   crashOrphans?: string[];
   tests: TestSplit;
   allTests: TestSplit;
+  /** Lintable files in the blast radius (`affected ∪ cone`). */
   lintFiles: string[];
   /** Test runner in use; for "vitest", `projects` maps each test file to its vitest project. */
   runner?: "split" | "vitest";
   projects?: Record<string, string>;
-  /** Workspaces (monorepo) owning a changed file or one in the cone: the ones to typecheck. */
-  workspaces?: { all: string[]; affected: string[] };
+  /**
+   * Workspaces to typecheck. `affected` is already every workspace when `mode === "full"`.
+   * `includeRoot`: also typecheck the root project (root-owned files, or full mode).
+   */
+  workspaces?: { all: string[]; affected: string[]; includeRoot: boolean };
 }
 
 export interface BuildPlanOpts {
@@ -157,6 +161,13 @@ export function dryRunConfigs(
     )
       skipped.push(`${f} (assets not built)`);
     else run.push(f);
+  }
+  if (run.length === 0 && skipped.length === 0) {
+    const templates = findWranglerTemplates(root);
+    if (templates.length)
+      skipped.push(
+        `wrangler only as template (${templates.join(", ")}); copy to wrangler.toml/json before dry-run`,
+      );
   }
   return { run, skipped };
 }
@@ -303,18 +314,22 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   const deleted = sorted(deletedSet);
   const deletedImporters = findDeletedImporters(root, base, graph, deleted);
 
+  // Tests (needed before opaque-dynamic seeding so test files are excluded).
+  const testGlobs = config.tests.map(globToRegExp);
+  const workerGlobs = config.workerTests.map(globToRegExp);
+
   // Reverse-only cone.
   const seeds = [...affected].filter((p) => graph.reverse.has(p));
-  // A dynamic import with an unknowable target could load anything that changed.
+  // A dynamic import with an unknowable target could load anything that changed —
+  // but only for source modules. Opaque `import(x)` inside tests (loaders, fixtures)
+  // must not seed every test file into the cone on an unrelated edit.
   if (affected.size > 0) {
-    for (const [f, info] of graph.modules) if (info.dynamicOpaque) seeds.push(f);
+    for (const [f, info] of graph.modules) {
+      if (info.dynamicOpaque && !matchesAny(f, testGlobs)) seeds.push(f);
+    }
   }
   for (const f of deletedImporters) seeds.push(f);
   const cone = closure(seeds, graph.reverse);
-
-  // Tests.
-  const testGlobs = config.tests.map(globToRegExp);
-  const workerGlobs = config.workerTests.map(globToRegExp);
   const allTestFiles = sorted([...graph.files].filter((f) => matchesAny(f, testGlobs)));
   const fwd = new Map<string, Set<string>>();
   const fwdClosure = (t: string): Set<string> => {
@@ -431,8 +446,9 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   const mode: Plan["mode"] =
     fullSweep.length > 0 || infected.size > config.fullSweepThreshold ? "full" : "infected";
   const chosen = mode === "full" ? new Set(allTestFiles) : infected;
+  const lintable = (p: string): boolean => BIOME_EXT.test(p) && existsSync(join(root, p));
   const lintFiles = sorted(
-    [...affected].filter((p) => BIOME_EXT.test(p) && existsSync(join(root, p))),
+    new Set([...affected, ...cone].filter(lintable)),
   );
 
   let tests: TestSplit = {
@@ -465,7 +481,14 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       const w = owningWorkspace(wsDirs, f);
       if (w) hit.add(w);
     }
-    workspaces = { all: wsDirs, affected: mode === "full" ? wsDirs : sorted(hit) };
+    const includeRoot =
+      mode === "full" ||
+      [...affected].some((f) => !wsDirs.some((w) => f.startsWith(`${w}/`)));
+    workspaces = {
+      all: wsDirs,
+      affected: mode === "full" ? wsDirs : sorted(hit),
+      includeRoot,
+    };
   }
 
   const plan: Plan = {

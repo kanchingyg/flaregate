@@ -787,24 +787,28 @@ var ESLINT_CONFIGS = [
 function hasEslintConfig(root) {
   return ESLINT_CONFIGS.some((f) => existsSync6(join6(root, f)));
 }
-function eslintSearchDirs(root) {
-  const dirs = [root];
+function monorepoPackageDirs(root) {
+  const out = [];
   for (const top of ["packages", "apps", "worker", "workers"]) {
     const base = join6(root, top);
     if (!existsSync6(base))
       continue;
     if (top === "worker" || top === "workers") {
-      dirs.push(base);
+      if (existsSync6(join6(base, "package.json")))
+        out.push(top);
       continue;
     }
     try {
       for (const e of readdirSync(base, { withFileTypes: true })) {
-        if (e.isDirectory())
-          dirs.push(join6(base, e.name));
+        if (e.isDirectory() && existsSync6(join6(base, e.name, "package.json")))
+          out.push(posix3.join(top, e.name));
       }
     } catch {}
   }
-  return dirs;
+  return out.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+}
+function eslintSearchDirs(root) {
+  return [root, ...monorepoPackageDirs(root).map((d) => join6(root, d))];
 }
 function detectLinter(root, config) {
   if (config.lint !== "auto")
@@ -819,6 +823,22 @@ function detectTestRunner(root, config) {
   if (cmds.some((c) => /\bbun\s+test\b/.test(c)))
     return "split";
   return cmds.some((c) => /\bvitest\b/.test(c)) ? "vitest" : "split";
+}
+function packageScriptEnv(root, scriptPrefix = "test") {
+  const env = {};
+  for (const [k, v] of Object.entries(readPkg(root).scripts ?? {})) {
+    if (!k.startsWith(scriptPrefix) || typeof v !== "string")
+      continue;
+    const m = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+)\s+)+/.exec(v);
+    if (!m)
+      continue;
+    for (const part of m[0].trim().split(/\s+/)) {
+      const eq = part.indexOf("=");
+      if (eq > 0)
+        env[part.slice(0, eq)] = part.slice(eq + 1);
+    }
+  }
+  return env;
 }
 function vitestList(root) {
   const bin = resolveBin(root, "vitest", "vitest");
@@ -933,6 +953,11 @@ function dryRunConfigs(root, config) {
       skipped.push(`${f} (assets not built)`);
     else
       run.push(f);
+  }
+  if (run.length === 0 && skipped.length === 0) {
+    const templates = findWranglerTemplates(root);
+    if (templates.length)
+      skipped.push(`wrangler only as template (${templates.join(", ")}); copy to wrangler.toml/json before dry-run`);
   }
   return { run, skipped };
 }
@@ -1059,17 +1084,18 @@ function buildPlan(opts) {
   }
   const deleted = sorted(deletedSet);
   const deletedImporters = findDeletedImporters(root, base, graph, deleted);
+  const testGlobs = config.tests.map(globToRegExp);
+  const workerGlobs = config.workerTests.map(globToRegExp);
   const seeds = [...affected].filter((p) => graph.reverse.has(p));
   if (affected.size > 0) {
-    for (const [f, info] of graph.modules)
-      if (info.dynamicOpaque)
+    for (const [f, info] of graph.modules) {
+      if (info.dynamicOpaque && !matchesAny(f, testGlobs))
         seeds.push(f);
+    }
   }
   for (const f of deletedImporters)
     seeds.push(f);
   const cone = closure(seeds, graph.reverse);
-  const testGlobs = config.tests.map(globToRegExp);
-  const workerGlobs = config.workerTests.map(globToRegExp);
   const allTestFiles = sorted([...graph.files].filter((f) => matchesAny(f, testGlobs)));
   const fwd = new Map;
   const fwdClosure = (t) => {
@@ -1182,7 +1208,8 @@ function buildPlan(opts) {
   fullSweep.push(...crash.fullSweep);
   const mode = fullSweep.length > 0 || infected.size > config.fullSweepThreshold ? "full" : "infected";
   const chosen = mode === "full" ? new Set(allTestFiles) : infected;
-  const lintFiles = sorted([...affected].filter((p) => BIOME_EXT.test(p) && existsSync7(join7(root, p))));
+  const lintable = (p) => BIOME_EXT.test(p) && existsSync7(join7(root, p));
+  const lintFiles = sorted(new Set([...affected, ...cone].filter(lintable)));
   let tests = {
     bun: bunAll.filter((t) => chosen.has(t)),
     worker: workerAll.filter((t) => chosen.has(t) && workerSet.has(t))
@@ -1211,7 +1238,12 @@ function buildPlan(opts) {
       if (w)
         hit.add(w);
     }
-    workspaces = { all: wsDirs, affected: mode === "full" ? wsDirs : sorted(hit) };
+    const includeRoot = mode === "full" || [...affected].some((f) => !wsDirs.some((w) => f.startsWith(`${w}/`)));
+    workspaces = {
+      all: wsDirs,
+      affected: mode === "full" ? wsDirs : sorted(hit),
+      includeRoot
+    };
   }
   const plan = {
     generatedAt: new Date().toISOString(),
@@ -1410,10 +1442,10 @@ function chunkArgs(files, max = MAX_ARG_CHARS) {
     chunks.push(cur);
   return chunks;
 }
-async function runFiles(name, cmd, args, files, cwd) {
+async function runFiles(name, cmd, args, files, cwd, env) {
   const results = [];
   for (const chunk of chunkArgs(files))
-    results.push(await run(name, cmd, [...args, ...chunk], { cwd }));
+    results.push(await run(name, cmd, [...args, ...chunk], { cwd, ...env ? { env } : {} }));
   if (results.length === 1)
     return results[0];
   return {
@@ -1442,15 +1474,15 @@ function biomeCi(root) {
     return Promise.resolve(fail("lint", "@biomejs/biome is not installed (run: flaregate init)"));
   return run("lint", node, [bin, "ci", "."], { cwd: root });
 }
-function rootTsProjects(root) {
+function readRootTsShape(root) {
   const file = join8(root, "tsconfig.json");
   if (!existsSync8(file))
-    return [];
+    return { kind: "missing", projects: [] };
   let cfg;
   try {
     cfg = parseJsonc(readFileSync8(file, "utf8"));
   } catch {
-    return ["tsconfig.json"];
+    return { kind: "unreadable", projects: ["tsconfig.json"] };
   }
   const hasFiles = Array.isArray(cfg.files) && cfg.files.length > 0;
   const hasInclude = Array.isArray(cfg.include) && cfg.include.length > 0;
@@ -1464,7 +1496,10 @@ function rootTsProjects(root) {
       const rel = posix5.normalize(toPosix(r.path).replace(/^\.\//, ""));
       out.push(rel.endsWith(".json") ? rel : posix5.join(rel, "tsconfig.json"));
     }
-    return out.filter((p) => existsSync8(join8(root, p)));
+    return {
+      kind: "solution",
+      projects: out.filter((p) => existsSync8(join8(root, p)))
+    };
   }
   if (!hasFiles && !hasInclude && refs.length === 0) {
     const ext = cfg.extends;
@@ -1472,24 +1507,38 @@ function rootTsProjects(root) {
       const rel = posix5.normalize(toPosix(ext).replace(/^\.\//, ""));
       const target = rel.endsWith(".json") ? rel : `${rel}.json`;
       if (existsSync8(join8(root, target)))
-        return [target];
+        return { kind: "stub", projects: [target] };
     }
-    return [];
+    return { kind: "stub", projects: [] };
   }
-  return ["tsconfig.json"];
+  return { kind: "project", projects: ["tsconfig.json"] };
+}
+function rootTsProjects(root) {
+  return readRootTsShape(root).projects;
+}
+async function tscSolutionBuild(root) {
+  const bin = resolveTsc(root, root);
+  if (!bin)
+    return fail("tsc", "typescript is not installed (run: flaregate init)");
+  const r = await run("tsc", node, [bin, "-b", "--pretty", "false", "--noEmit"], { cwd: root });
+  if (!r.ok && /composite|referenced project must/i.test(r.output))
+    return tscProjects(root, rootTsProjects(root), {});
+  return r;
 }
 function typecheck(root, opts = {}) {
-  if (!existsSync8(join8(root, "tsconfig.json"))) {
+  const shape = readRootTsShape(root);
+  if (shape.kind === "missing")
     return Promise.resolve(skipped("tsc", "no tsconfig.json"));
-  }
-  return tscProjects(root, rootTsProjects(root), opts);
+  if (shape.kind === "solution")
+    return tscSolutionBuild(root);
+  return tscProjects(root, shape.projects, opts);
 }
 function bunTests(root, files, allBunFiles) {
   const list = files === "all" ? allBunFiles : files;
   if (list.length === 0)
     return Promise.resolve(skipped("bun", "no bun tests"));
   const args = list.map((f) => f.startsWith("./") ? f : `./${f}`);
-  return runFiles("bun", "bun", ["test"], args, root);
+  return runFiles("bun", "bun", ["test"], args, root, packageScriptEnv(root));
 }
 function workerTests(root, files) {
   if (files.length === 0)
@@ -1499,7 +1548,7 @@ function workerTests(root, files) {
     return Promise.resolve(fail("worker", `vitest is not installed, but worker tests exist.
 ` + "Install it: npm install -D vitest@5 @cloudflare/vitest-plugin (or run: flaregate init)"));
   }
-  return runFiles("worker", node, [bin, "run"], files, root);
+  return runFiles("worker", node, [bin, "run"], files, root, packageScriptEnv(root));
 }
 function optionalBin(root, step, pkg, bin, args) {
   const path = resolveBin(root, pkg, bin);
@@ -1551,6 +1600,8 @@ function eslintCheck(root, files) {
   return runFiles("lint", node, [bin, "--no-warn-ignored"], list, root);
 }
 function typecheckWorkspaces(root, dirs, opts) {
+  if (opts.includeRoot && readRootTsShape(root).kind === "solution")
+    return tscSolutionBuild(root);
   const targets = dirs.map((d) => posix5.join(d, "tsconfig.json")).filter((p) => existsSync8(join8(root, p)));
   if (opts.includeRoot) {
     for (const p of rootTsProjects(root))
@@ -1614,10 +1665,11 @@ async function vitestProjects(root, files, projects) {
     byProject.set(p, [...byProject.get(p) ?? [], f]);
   }
   const results = [];
+  const env = packageScriptEnv(root);
   for (const [p, fs] of byProject) {
     const args = [bin, "run", ...p ? ["--project", p] : []];
     const all = files === "all";
-    results.push(all ? await run("vitest", node, args, { cwd: root }) : await runFiles("vitest", node, args, fs.map((f) => join8(root, f)), root));
+    results.push(all ? await run("vitest", node, args, { cwd: root, env }) : await runFiles("vitest", node, args, fs.map((f) => join8(root, f)), root, env));
   }
   return {
     name: "vitest",
@@ -1669,7 +1721,7 @@ async function runCheck(root, opts) {
   const lint = linter === "eslint" ? await eslintCheck(root, plan.lintFiles) : linter === "biome" ? await biomeCheck(root, plan.lintFiles, { write: true }) : skipped("lint", "lint: none");
   const rest = await Promise.all([
     plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.affected, {
-      includeRoot: plan.affected.some((f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`))),
+      includeRoot: plan.workspaces.includeRoot,
       incremental: true
     }) : typecheck(root, { incremental: true }),
     ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, plan.tests.worker, plan.projects)] : [
@@ -1798,6 +1850,14 @@ import {
 } from "node:fs";
 import { dirname as dirname7, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
+var BIOME_DENY_INCLUDES = [
+  "!**/worker-configuration.d.ts",
+  "!**/.wrangler",
+  "!**/.react-router",
+  "!**/.react-router/**",
+  "!**/dist",
+  "!**/dist/**"
+];
 var REPO_SPEC = "github:kanchingyg/flaregate";
 var TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
 var runner = (ref = "main") => {
@@ -1983,14 +2043,30 @@ function applyBaseline(cfg, base) {
   }
   return cfg;
 }
+function findNestedPackageDirs(root) {
+  const out = new Set(monorepoPackageDirs(root));
+  for (const w of findWranglerConfigs(root)) {
+    const d = dirname7(w).replace(/\\/g, "/");
+    if (d !== "." && existsSync9(join10(root, d, "package.json")))
+      out.add(d);
+  }
+  return [...out].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+}
 function runInit(root, opts) {
   const items = [];
   const add = (status, text) => {
     items.push({ status, text });
   };
   const pkgPath = join10(root, "package.json");
-  if (!existsSync9(pkgPath))
-    throw new Error("flaregate init: no package.json in the repo root");
+  if (!existsSync9(pkgPath)) {
+    const nested = findNestedPackageDirs(root);
+    if (!nested.length)
+      throw new Error("flaregate init: no package.json in the repo root (and no nested Worker package found)");
+    const name = root.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "app";
+    writeFileSync5(pkgPath, `${JSON.stringify({ name, private: true, workspaces: nested }, null, 2)}
+`);
+    add("done", `scaffolded root package.json (repo had none) with workspaces: ${nested.join(", ")}`);
+  }
   const gateNames = { check: "check", ship: "ship", verify: "verify" };
   {
     const text = readFileSync10(pkgPath, "utf8");
@@ -2134,9 +2210,9 @@ function runInit(root, opts) {
       domains.types = "all";
       const files = ensureObj(next, "files");
       const includes = Array.isArray(files.includes) ? files.includes : ["**"];
-      if (!includes.some((g) => g.includes("worker-configuration.d.ts"))) {
-        files.includes = [...includes, "!**/worker-configuration.d.ts"];
-      }
+      const extra = BIOME_DENY_INCLUDES.filter((g) => !includes.includes(g));
+      if (extra.length)
+        files.includes = [...includes, ...extra];
       const changed = writeJsonIfChanged(file, cur, next, detectIndent(text));
       add(changed ? "done" : "skipped", changed ? "biome.json merged (backup: biome.json.bak)" : "biome.json already up to date");
     }
@@ -2445,10 +2521,11 @@ function formatFinding(f) {
 }
 function runSecurityScan(root, config, tracked) {
   const files = tracked ?? listFiles(root);
-  const findings = [];
+  const hard = [];
+  const soft = [];
   for (const f of files) {
     if (DEV_VARS.test(f) && !DEV_VARS_SAFE.test(f)) {
-      findings.push({
+      hard.push({
         message: `${f}:1:1 .dev.vars file is tracked by git; remove it (git rm --cached) and gitignore it`,
         fix: `Run \`git rm --cached ${f}\`, add \`.dev.vars*\` to .gitignore (keep \`.dev.vars.example\`), and rotate any secrets that were committed.`,
         prove: PROVE_VITEST
@@ -2456,7 +2533,7 @@ function runSecurityScan(root, config, tracked) {
     }
   }
   if (!files.some((f) => LOCKFILES.includes(f))) {
-    findings.push({
+    hard.push({
       message: `package.json:1:1 no committed lockfile (${LOCKFILES.slice(0, 2).join(" / ")} …)`,
       fix: `Run your package manager install and commit the lockfile (package-lock.json / bun.lock / …) so Workers Builds can \`npm ci\` / frozen installs.`,
       prove: "Push and confirm Workers Builds install uses the lockfile; `flaregate verify` should see a green check run."
@@ -2466,7 +2543,7 @@ function runSecurityScan(root, config, tracked) {
     const base = f.split("/").pop() ?? "";
     if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync10(join12(root, f)))
       continue;
-    findings.push(...findWranglerSecrets(f, readFileSync11(join12(root, f), "utf8")));
+    hard.push(...findWranglerSecrets(f, readFileSync11(join12(root, f), "utf8")));
   }
   const src = config.sources.map(globToRegExp);
   const tests = config.tests.map(globToRegExp);
@@ -2482,12 +2559,12 @@ function runSecurityScan(root, config, tracked) {
       continue;
     }
     if (text.includes("prepare("))
-      findings.push(...findUnboundPrepare(f, text));
-    findings.push(...findModuleMutableState(f, text));
+      soft.push(...findUnboundPrepare(f, text));
+    soft.push(...findModuleMutableState(f, text));
     if (text.includes("fetch("))
-      findings.push(...findUserControlledFetch(f, text));
+      soft.push(...findUserControlledFetch(f, text));
   }
-  return { findings };
+  return { hard, soft };
 }
 function securityMode(config) {
   const v = config.security;
@@ -2498,17 +2575,28 @@ function securityStep(root, config) {
   if (mode === "off")
     return { name: "security", ok: true, skipped: true, ms: 0, output: "disabled" };
   const start = performance.now();
-  const { findings } = runSecurityScan(root, config);
+  const { hard, soft } = runSecurityScan(root, config);
   const ms = performance.now() - start;
+  const findings = [...hard, ...soft];
   if (findings.length === 0)
     return { name: "security", ok: true, ms, output: "" };
   const output = findings.map(formatFinding).join(`
 `);
   const fixes = findings.map((f) => f.fix);
-  return mode === "error" ? { name: "security", ok: false, ms, output, fixes } : { name: "security", ok: true, warn: true, ms, output, fixes };
+  if (mode === "error" && hard.length > 0)
+    return { name: "security", ok: false, ms, output, fixes };
+  return { name: "security", ok: true, warn: true, ms, output, fixes };
 }
 
 // src/commands/ship.ts
+function shipLint(root, plan, linter) {
+  if (linter === "none")
+    return Promise.resolve(skipped("lint", "lint: none"));
+  if (plan.mode === "full") {
+    return linter === "eslint" ? eslintCheck(root, "all") : biomeCi(root);
+  }
+  return linter === "eslint" ? eslintCheck(root, plan.lintFiles) : biomeCheck(root, plan.lintFiles, { write: false });
+}
 async function shipCommand(root, opts = {}) {
   const start = performance.now();
   if (process.env.WORKERS_CI === "1") {
@@ -2523,8 +2611,10 @@ async function shipCommand(root, opts = {}) {
   });
   const linter = detectLinter(root, config);
   const parallel = await Promise.all([
-    linter === "eslint" ? eslintCheck(root, "all") : linter === "biome" ? biomeCi(root) : Promise.resolve(skipped("lint", "lint: none")),
-    plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.all, { includeRoot: true }) : typecheck(root),
+    shipLint(root, plan, linter),
+    plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.affected, {
+      includeRoot: plan.workspaces.includeRoot
+    }) : typecheck(root),
     ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, "all", plan.projects)] : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)],
     wranglerDoctor(root),
     exportsShadow(root)

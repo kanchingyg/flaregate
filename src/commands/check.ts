@@ -42,9 +42,7 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
   const rest = await Promise.all([
     plan.workspaces
       ? typecheckWorkspaces(root, plan.workspaces.affected, {
-          includeRoot: plan.affected.some(
-            (f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`)),
-          ),
+          includeRoot: plan.workspaces.includeRoot,
           incremental: true,
         })
       : typecheck(root, { incremental: true }),

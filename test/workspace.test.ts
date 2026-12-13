@@ -7,6 +7,7 @@ import {
   detectLinter,
   detectTestRunner,
   owningWorkspace,
+  packageScriptEnv,
   workspaceDirs,
 } from "../src/workspace.ts";
 import { cleanup, mkRepo, plan, write } from "./helpers.ts";
@@ -30,6 +31,22 @@ const MONO = {
     'import { a } from "../../../packages/a/src/index.ts";\nexport const w = a;\n',
   "notapkg/x.ts": "export {};\n",
 };
+
+describe("packageScriptEnv", () => {
+  test("reads leading KEY=value from root test scripts only (not workspace soup)", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({
+        workspaces: ["packages/*"],
+        scripts: { test: "TZ=UTC vitest run", "test:ci": "NODE_ENV=test vitest run" },
+      }),
+      "packages/server/package.json": JSON.stringify({
+        name: "server",
+        scripts: { test: "TZ=EST vitest run" },
+      }),
+    });
+    expect(packageScriptEnv(root)).toEqual({ TZ: "UTC", NODE_ENV: "test" });
+  });
+});
 
 describe("workspaces", () => {
   test("expands package.json workspaces globs to dirs with a package.json", () => {

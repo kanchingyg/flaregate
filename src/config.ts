@@ -42,7 +42,11 @@ export interface FlaregateConfig {
   migrations: string[];
   /** Above this many infected tests, just run all of them. */
   fullSweepThreshold: number;
-  /** Static security checks in `ship`: true/"error" (blocks, default), "warn", false (off). */
+  /**
+   * Static security checks in `ship`: true/"error" (default) blocks only hard findings
+   * (tracked `.dev.vars`, wrangler secret vars, missing lockfile); heuristics (D1 / isolate
+   * state / SSRF-ish fetch) warn. `"warn"` never blocks; `false` disables.
+   */
   security: boolean | "warn" | "error";
   /** Linter: "auto" (ESLint if the repo has an ESLint config, else Biome), "biome", "eslint", "none". */
   lint: "auto" | "biome" | "eslint" | "none";

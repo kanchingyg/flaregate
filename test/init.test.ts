@@ -109,9 +109,23 @@ describe("init", () => {
     expect(readFileSync(join(root, "scripts/ci-gate.mjs"), "utf8")).toBe("// my own gate\n");
   });
 
-  test("fails without package.json", () => {
+  test("fails without package.json and no nested Worker package", () => {
     const root = mkRepo({ "a.txt": "x" });
     expect(() => runInit(root, opts)).toThrow(/package.json/);
+  });
+
+  test("scaffolds a thin root package.json when only nested Worker packages exist", () => {
+    const root = mkRepo({
+      "worker/package.json": JSON.stringify({ name: "worker" }),
+      "worker/wrangler.toml": 'name = "worker"\nmain = "src/index.ts"\n',
+      "worker/src/index.ts": "export default { fetch() { return new Response('ok'); } };\n",
+    });
+    const items = runInit(root, opts);
+    expect(items.some((i) => /scaffolded root package\.json/.test(i.text))).toBe(true);
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.private).toBe(true);
+    expect(pkg.workspaces).toEqual(["worker"]);
+    expect(pkg.scripts.check).toContain("flaregate -- check");
   });
 });
 

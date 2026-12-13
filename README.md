@@ -8,7 +8,7 @@ A blast-radius test gate for Cloudflare Workers repos written by AI agents. Afte
 bunx github:kanchingyg/flaregate init
 ```
 
-`init` runs in a git repo with a `package.json`. It adds scripts, devDependencies for the tools flaregate drives (`typescript`, `@biomejs/biome`, `wrangler`, `vitest`, `@cloudflare/vitest-plugin`; installed with the repo's package manager: `packageManager` in `package.json`, else `bun.lock`/`bun.lockb` → `bun add -d`, `pnpm-lock.yaml` → `pnpm add -D`, `yarn.lock` → `yarn add -D`, otherwise `npm install -D`), `biome.json` (ignoring the generated `worker-configuration.d.ts`; baselined on an existing repo, see below), `vitest.config.ts` (only once the repo has Worker tests; it has no `include` filter, flaregate passes the files), the Claude Code stop hook, and an agent-contract block in `AGENTS.md` between `<!-- flaregate:begin -->` / `<!-- flaregate:end -->`, replaced in place on every run (that is the only copy of the rules: if you use `CLAUDE.md`, have it `@AGENTS.md`). It does **not** add a GitHub Actions workflow: `ship` is local only; remote truth is Workers Builds (already GitHub-integrated) via `verify`. There is no `pre-push` hook. Opt-in per repo — flaregate never scans or auto-migrates sibling repos. Every modified file is first copied to `<file>.bak` (and `*.bak` is gitignored), JSON is merged rather than replaced, and running it twice changes nothing.
+`init` runs in a git repo. If there is no root `package.json` but nested Worker packages exist, it scaffolds a thin private root with `workspaces`. It adds scripts, devDependencies for the tools flaregate drives (`typescript`, `@biomejs/biome`, `wrangler`, `vitest`, `@cloudflare/vitest-plugin`; installed with the repo's package manager: `packageManager` in `package.json`, else `bun.lock`/`bun.lockb` → `bun add -d`, `pnpm-lock.yaml` → `pnpm add -D`, `yarn.lock` → `yarn add -D`, otherwise `npm install -D`), `biome.json` (ignoring the generated `worker-configuration.d.ts`; baselined on an existing repo, see below), `vitest.config.ts` (only once the repo has Worker tests; it has no `include` filter, flaregate passes the files), the Claude Code stop hook, and an agent-contract block in `AGENTS.md` between `<!-- flaregate:begin -->` / `<!-- flaregate:end -->`, replaced in place on every run (that is the only copy of the rules: if you use `CLAUDE.md`, have it `@AGENTS.md`). It does **not** add a GitHub Actions workflow: `ship` is local only; remote truth is Workers Builds (already GitHub-integrated) via `verify`. There is no `pre-push` hook. Opt-in per repo — flaregate never scans or auto-migrates sibling repos. Every modified file is first copied to `<file>.bak` (and `*.bak` is gitignored), JSON is merged rather than replaced, and running it twice changes nothing.
 
 Flags: `--no-install`, `--ref <sha>` (the flaregate commit to pin; default `main`).
 
@@ -23,7 +23,7 @@ Working on flaregate itself: rebuild with `bun run dist` and commit `dist/` (the
 | Command                          | When                             | What it does                                                                                                                                                                                                                                                                                                                                      |
 | -------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `flaregate check [--base <ref>]` | after every edit (`bun run check`) | Biome (with `--write`) on changed files, `tsc --noEmit` on affected workspaces (or the root project) with an incremental cache under `.cache/flaregate/tsc/`, infected Bun tests, infected Worker tests. One summary line, exit 1 on failure. Never a substitute homemade `tsc`. |
-| `flaregate ship`                 | before reporting done or pushing (`bun run ship`) | Local only: `biome ci .`, **full** `tsc --noEmit` (no edit-loop cache), all tests, optional `wrangler-doctor` / `exports-shadow`, blocking `security` scan (with fix hints), then `wrangler deploy --dry-run`. On a pass it appends `.cache/flaregate/devlog.md`, records last-green if the tree is clean, and clears until-green crash pins. |
+| `flaregate ship`                 | before reporting done or pushing (`bun run ship`) | Local only: lint + `tsc` on the infected blast radius (full-repo `biome ci` / every workspace when mode is `full`), **all** tests, optional `wrangler-doctor` / `exports-shadow`, `security` scan (hard findings block; heuristics warn), then `wrangler deploy --dry-run`. On a pass it appends `.cache/flaregate/devlog.md`, records last-green if the tree is clean, and clears until-green crash pins. |
 | `flaregate verify [sha]`         | after pushing                    | Polls the Workers Builds check run for `HEAD` (or `[sha]`) through `gh` until it passes (0), fails (1) or times out (2). Exits 2 early if no check run appears within `--grace <sec>` (default 120), and 3 on repeated `gh` errors (shown). `--repo`, `--timeout <sec>` (default 1200).                                                           |
 
 Also: `flaregate plan`, `flaregate mark-green`, `flaregate hook stop` (Claude), `flaregate hook check` (Cursor / OpenCode / shell / OpenRouter agents — exit 0/1).
@@ -46,12 +46,15 @@ flaregate check ✓ infected 66/258 tests (bun 66 · worker 0) · lint ✓ tsc �
 
 ## Security scan (`ship`)
 
-Deterministic and static (no CVE tables, no network). **Blocks by default** (`"security": "error"`). Each finding includes a `→ fix:` sketch and a `→ prove:` hint using `@cloudflare/vitest-plugin` / Miniflare (`remoteBindings: false`, synthetic `miniflare.bindings`). Set `"security": "warn"` for non-blocking, or `false` to disable.
+Deterministic and static (no CVE tables, no network). Default `"security": "error"`: **hard** findings block ship; **heuristic** findings warn (`!`) without failing. Each finding includes a `→ fix:` sketch and a `→ prove:` hint using `@cloudflare/vitest-plugin` / Miniflare (`remoteBindings: false`, synthetic `miniflare.bindings`). Set `"security": "warn"` to never block, or `false` to disable.
 
-- D1 `prepare()` whose SQL is built by `${…}` / `+` instead of `?` + `.bind()`.
+**Blocks (error):**
 - `.dev.vars*` tracked by git (`.example` / `.sample` / `.template` are fine).
 - Secret-looking keys in wrangler `vars` (use `wrangler secret put`).
 - No committed lockfile.
+
+**Warns (heuristic):**
+- D1 `prepare()` whose SQL is built by `${…}` / `+` instead of `?` + `.bind()`.
 - Module-level mutable `let`/`var` with session/user/request-ish names (Worker isolate reuse).
 - `fetch()` whose URL looks request-derived (`request.url`, searchParams, …) — SSRF risk.
 
@@ -85,7 +88,7 @@ flaregate itself is built with `bun build --target node` and runs under Node or 
 
 1. **Baseline.** The last green commit (`.git/flaregate/last-green`), else the merge-base with `origin/HEAD`/`main`/`master`, else `HEAD~1`, else the empty tree. Override with `--base`.
 2. **Affected.** Everything changed since the baseline (committed, staged, unstaged and untracked). Deleted files, and the old path of renames, are listed separately.
-3. **Import graph.** Built with `oxc-parser` and `oxc-resolver` (tsconfig paths and references, `.js` to `.ts` aliasing, `workerd` conditions). Static, dynamic and `require` imports and re-exports are tracked, including imported non-source files (`.sql`, `.json`, ...). A template-literal dynamic import (``import(`./h/${n}.ts`)``) links every file it can load; a fully dynamic `import(x)` marks its file as always affected (over-inclusion on purpose).
+3. **Import graph.** Built with `oxc-parser` and `oxc-resolver` (tsconfig paths and references, `.js` to `.ts` aliasing, `workerd` conditions). Static, dynamic and `require` imports and re-exports are tracked, including imported non-source files (`.sql`, `.json`, ...). A template-literal dynamic import (``import(`./h/${n}.ts`)``) links every file it can load; a fully dynamic `import(x)` in **source** marks that module as always affected (over-inclusion on purpose). Opaque `import(x)` inside **test** files does not seed the cone on unrelated edits.
 4. **Cone.** A reverse-only transitive walk from the affected files: who imports them, who imports those, and so on. It never walks forward into dependencies.
 5. **Deleted files.** Importers of a deleted path are found through unresolved specifiers and `git grep` on the baseline, and become seeds of the cone.
 6. **Runtime-only edges** that imports cannot show:
@@ -93,7 +96,7 @@ flaregate itself is built with `bun build --target node` and runs under Node or 
    - tests using `exports.default` / `SELF` depend on the closure of the wrangler `main`;
    - flaredump / `.cfreplay.json` crash ruleset seeds (and optional oversize escalation).
 7. **Tests.** Cone tests, colocated tests (`x.ts` to `x.test.ts`, or `test/` mirrors) and runtime edges, split into Bun and Worker.
-8. **Full-sweep triggers.** Mode becomes `full` (every test) when any changed or deleted file matches `fullSweep` (wrangler config, tsconfig, lockfiles, `package.json` unless only its scripts or metadata changed, `vitest.config.*`, and so on), when an ambient `.d.ts` changes, when crash ruleset escalates `oversize: "full-sweep"`, or when infected tests exceed `fullSweepThreshold`. TypeScript always runs in full.
+8. **Full-sweep triggers.** Mode becomes `full` (every test) when any changed or deleted file matches `fullSweep` (wrangler config, tsconfig, lockfiles, `package.json` unless only its scripts or metadata changed, `vitest.config.*`, and so on), when an ambient `.d.ts` changes, when crash ruleset escalates `oversize: "full-sweep"`, or when infected tests exceed `fullSweepThreshold`. `ship` lint/tsc follow infected vs full the same way; tests in `ship` always run in full.
 
 The plan is written to `.cache/affected/plan.json`.
 
@@ -109,7 +112,7 @@ Optional `flaregate.config.json` (or a `"flaregate"` key in `package.json`). Key
 | `fullSweep`          | wrangler config, `worker-configuration.d.ts`, `tsconfig*.json`, `package.json`, lockfiles, `.dev.vars*`, `vitest.config.*`, `bunfig.toml` |
 | `migrations`         | `["migrations/**/*.sql", "**/migrations/**/*.sql"]`                                                                                       |
 | `fullSweepThreshold` | `200`                                                                                                                                     |
-| `security`           | `"error"` (blocks `ship`; `"warn"` never blocks; `false` disables)                                                                        |
+| `security`           | `"error"` (hard findings block; heuristics warn; `"warn"` never blocks; `false` disables)                                                 |
 | `crashRules`         | see [Crash ruleset](#crash-ruleset-flaredump)                                                                                             |
 
 `fullSweep`, `migrations` and `workerTests` add to the defaults; `sources` and `tests` replace them.

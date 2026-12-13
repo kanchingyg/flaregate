@@ -2,7 +2,17 @@
   "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
   "root": false,
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
-  "files": { "includes": ["**", "!**/worker-configuration.d.ts", "!**/.wrangler"] },
+  "files": {
+    "includes": [
+      "**",
+      "!**/worker-configuration.d.ts",
+      "!**/.wrangler",
+      "!**/.react-router",
+      "!**/.react-router/**",
+      "!**/dist",
+      "!**/dist/**"
+    ]
+  },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "assist": { "actions": { "source": { "organizeImports": "on" } } },
   "linter": {

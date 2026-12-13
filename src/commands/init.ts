@@ -17,7 +17,22 @@ import {
   WRANGLER_NAMES,
 } from "../plan.ts";
 import { parseJsonc } from "../util.ts";
-import { detectLinter, detectTestRunner, workspaceDirs } from "../workspace.ts";
+import {
+  detectLinter,
+  detectTestRunner,
+  monorepoPackageDirs,
+  workspaceDirs,
+} from "../workspace.ts";
+
+/** Generated / build paths biome must never lint (template + init merge). */
+export const BIOME_DENY_INCLUDES = [
+  "!**/worker-configuration.d.ts",
+  "!**/.wrangler",
+  "!**/.react-router",
+  "!**/.react-router/**",
+  "!**/dist",
+  "!**/dist/**",
+] as const;
 
 export interface InitOpts {
   install: boolean;
@@ -269,13 +284,36 @@ export function applyBaseline(
   return cfg;
 }
 
+/** Nested package dirs (repo-relative) when the git root has no package.json of its own. */
+export function findNestedPackageDirs(root: string): string[] {
+  const out = new Set(monorepoPackageDirs(root));
+  for (const w of findWranglerConfigs(root)) {
+    const d = dirname(w).replace(/\\/g, "/");
+    if (d !== "." && existsSync(join(root, d, "package.json"))) out.add(d);
+  }
+  return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 export function runInit(root: string, opts: InitOpts): InitItem[] {
   const items: InitItem[] = [];
   const add = (status: InitItem["status"], text: string): void => {
     items.push({ status, text });
   };
   const pkgPath = join(root, "package.json");
-  if (!existsSync(pkgPath)) throw new Error("flaregate init: no package.json in the repo root");
+  if (!existsSync(pkgPath)) {
+    const nested = findNestedPackageDirs(root);
+    if (!nested.length)
+      throw new Error("flaregate init: no package.json in the repo root (and no nested Worker package found)");
+    const name = root.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "app";
+    writeFileSync(
+      pkgPath,
+      `${JSON.stringify({ name, private: true, workspaces: nested }, null, 2)}\n`,
+    );
+    add(
+      "done",
+      `scaffolded root package.json (repo had none) with workspaces: ${nested.join(", ")}`,
+    );
+  }
 
   const gateNames = { check: "check", ship: "ship", verify: "verify" };
   // 1. package.json scripts
@@ -471,12 +509,11 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       nursery.noFloatingPromises = "error";
       const domains = ensureObj(linter, "domains");
       domains.types = "all";
-      // `wrangler types` output is generated and full of `any`: never lint it.
+      // Generated / build output: never lint it.
       const files = ensureObj(next, "files");
       const includes = Array.isArray(files.includes) ? (files.includes as string[]) : ["**"];
-      if (!includes.some((g) => g.includes("worker-configuration.d.ts"))) {
-        files.includes = [...includes, "!**/worker-configuration.d.ts"];
-      }
+      const extra = BIOME_DENY_INCLUDES.filter((g) => !includes.includes(g));
+      if (extra.length) files.includes = [...includes, ...extra];
       const changed = writeJsonIfChanged(file, cur, next, detectIndent(text));
       add(
         changed ? "done" : "skipped",

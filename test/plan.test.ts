@@ -29,6 +29,30 @@ describe("cone", () => {
     expect(p.tests.bun).toEqual(["src/mid.test.ts"]);
     expect(p.cone).not.toContain("src/dep.ts");
     expect(p.cone).not.toContain("src/sibling.ts");
+    // Blast-radius lint set is affected ∪ cone (plan owns ship/check lint scope).
+    expect(p.lintFiles).toEqual(["src/leaf.ts", "src/mid.test.ts", "src/mid.ts"]);
+  });
+
+  test("monorepo plan exposes includeRoot and expands workspaces.affected on full sweep", () => {
+    const root = mkRepo({
+      "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+      "packages/a/package.json": JSON.stringify({ name: "a" }),
+      "packages/a/src/index.ts": "export const a = 1;\n",
+      "packages/b/package.json": JSON.stringify({ name: "b" }),
+      "packages/b/src/index.ts": "export const b = 1;\n",
+      "root.ts": "export const r = 1;\n",
+      "tsconfig.json": TSCONFIG,
+    });
+    write(root, "root.ts", "export const r = 2;\n");
+    const infected = plan(root);
+    expect(infected.workspaces?.includeRoot).toBe(true);
+    expect(infected.workspaces?.affected).not.toContain("packages/b");
+
+    write(root, "tsconfig.json", JSON.stringify({ ...JSON.parse(TSCONFIG), files: [] }) + "\n");
+    const full = plan(root);
+    expect(full.mode).toBe("full");
+    expect(full.workspaces?.affected).toEqual(full.workspaces?.all);
+    expect(full.workspaces?.includeRoot).toBe(true);
   });
 
   test("changing a mid file does not walk forward to its deps", () => {
@@ -344,5 +368,20 @@ describe("non-source and dynamic edges", () => {
     });
     write(root, "src/lone.ts", "export const lone = 2;\n");
     expect(plan(root).tests.bun).toEqual(["src/plug.test.ts"]);
+  });
+
+  test("opaque dynamic import inside a test does not seed every test on unrelated edits", () => {
+    const root = mkRepo({
+      "tsconfig.json": TSCONFIG,
+      "src/lone.ts": "export const lone = 1;\n",
+      "src/lone.test.ts": 'import { lone } from "./lone.ts";\nlone;\n',
+      "src/loader.test.ts": "export const load = (s: string) => import(s);\n",
+      "src/other.test.ts": "export {};\n",
+    });
+    write(root, "src/lone.ts", "export const lone = 2;\n");
+    const p = plan(root);
+    expect(p.tests.bun).toEqual(["src/lone.test.ts"]);
+    expect(p.tests.bun).not.toContain("src/loader.test.ts");
+    expect(p.tests.bun).not.toContain("src/other.test.ts");
   });
 });

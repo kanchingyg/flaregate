@@ -113,10 +113,10 @@ describe("repo scan", () => {
       ".dev.vars.example": "SECRET=\n",
       "workers/crm/.dev.vars.staging": "X=1\n",
     });
-    const { findings } = runSecurityScan(root, DEFAULT_CONFIG);
-    expect(findings.filter((f) => f.message.includes(".dev.vars file is tracked"))).toHaveLength(2);
-    expect(findings.map((f) => f.message).join()).not.toContain(".dev.vars.example");
-    expect(findings.some((f) => f.message.includes("no committed lockfile"))).toBe(true);
+    const { hard } = runSecurityScan(root, DEFAULT_CONFIG);
+    expect(hard.filter((f) => f.message.includes(".dev.vars file is tracked"))).toHaveLength(2);
+    expect(hard.map((f) => f.message).join()).not.toContain(".dev.vars.example");
+    expect(hard.some((f) => f.message.includes("no committed lockfile"))).toBe(true);
   });
 
   test("clean repo: no findings", () => {
@@ -126,7 +126,9 @@ describe("repo scan", () => {
       "src/q.ts":
         'export const q = (db: D1Database, id: string) => db.prepare("SELECT ?").bind(id);\n',
     });
-    expect(runSecurityScan(root, DEFAULT_CONFIG).findings).toEqual([]);
+    const r = runSecurityScan(root, DEFAULT_CONFIG);
+    expect(r.hard).toEqual([]);
+    expect(r.soft).toEqual([]);
   });
 
   test("default error mode blocks; warn shows !; false is off", () => {
@@ -167,5 +169,17 @@ describe("repo scan", () => {
     expect(err).toContain("→ fix:");
 
     expect(securityStep(root, { ...DEFAULT_CONFIG, security: false }).skipped).toBe(true);
+  });
+
+  test("heuristic D1 findings warn under default error mode without blocking", () => {
+    const root = mkRepo({
+      "package.json": "{}\n",
+      "package-lock.json": "{}\n",
+      "src/q.ts":
+        "export const q = (db: D1Database, id: string) => db.prepare(`SELECT ${id}`);\n",
+    });
+    const step = securityStep(root, DEFAULT_CONFIG);
+    expect(step).toMatchObject({ ok: true, warn: true });
+    expect(step.output).toContain("D1 prepare()");
   });
 });

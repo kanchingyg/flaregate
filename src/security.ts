@@ -222,7 +222,10 @@ const DEV_VARS = /(^|\/)\.dev\.vars(\.[^/]*)?$/;
 const DEV_VARS_SAFE = /\.(example|sample|template)$/;
 
 export interface SecurityReport {
-  findings: SecurityFinding[];
+  /** Tracked secrets / lockfile / wrangler vars — block default ship. */
+  hard: SecurityFinding[];
+  /** D1 / isolate / SSRF heuristics — warn unless security mode is off. */
+  soft: SecurityFinding[];
 }
 
 export function formatFinding(f: SecurityFinding): string {
@@ -235,37 +238,34 @@ export function runSecurityScan(
   tracked?: string[],
 ): SecurityReport {
   const files = tracked ?? listFiles(root);
-  const findings: SecurityFinding[] = [];
+  const hard: SecurityFinding[] = [];
+  const soft: SecurityFinding[] = [];
 
-  // 1. Tracked .dev.vars* (real local secrets committed to git).
+  // Hard: tracked .dev.vars*, missing lockfile, plaintext wrangler secrets.
   for (const f of files) {
     if (DEV_VARS.test(f) && !DEV_VARS_SAFE.test(f)) {
-      findings.push({
+      hard.push({
         message: `${f}:1:1 .dev.vars file is tracked by git; remove it (git rm --cached) and gitignore it`,
         fix: `Run \`git rm --cached ${f}\`, add \`.dev.vars*\` to .gitignore (keep \`.dev.vars.example\`), and rotate any secrets that were committed.`,
         prove: PROVE_VITEST,
       });
     }
   }
-
-  // 2. Missing committed lockfile (npm ci / Workers Builds need one for reproducible installs).
   if (!files.some((f) => LOCKFILES.includes(f))) {
-    findings.push({
+    hard.push({
       message: `package.json:1:1 no committed lockfile (${LOCKFILES.slice(0, 2).join(" / ")} …)`,
       fix: `Run your package manager install and commit the lockfile (package-lock.json / bun.lock / …) so Workers Builds can \`npm ci\` / frozen installs.`,
       prove:
         "Push and confirm Workers Builds install uses the lockfile; `flaregate verify` should see a green check run.",
     });
   }
-
-  // 3. Plaintext secrets in wrangler vars (any wrangler config in the repo).
   for (const f of files) {
     const base = f.split("/").pop() ?? "";
     if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync(join(root, f))) continue;
-    findings.push(...findWranglerSecrets(f, readFileSync(join(root, f), "utf8")));
+    hard.push(...findWranglerSecrets(f, readFileSync(join(root, f), "utf8")));
   }
 
-  // 4–6. Source AST checks (D1, isolate state, SSRF-ish fetch).
+  // Soft: AST heuristics (D1, isolate state, SSRF-ish fetch).
   const src = config.sources.map(globToRegExp);
   const tests = config.tests.map(globToRegExp);
   for (const f of files) {
@@ -277,11 +277,11 @@ export function runSecurityScan(
     } catch {
       continue;
     }
-    if (text.includes("prepare(")) findings.push(...findUnboundPrepare(f, text));
-    findings.push(...findModuleMutableState(f, text));
-    if (text.includes("fetch(")) findings.push(...findUserControlledFetch(f, text));
+    if (text.includes("prepare(")) soft.push(...findUnboundPrepare(f, text));
+    soft.push(...findModuleMutableState(f, text));
+    if (text.includes("fetch(")) soft.push(...findUserControlledFetch(f, text));
   }
-  return { findings };
+  return { hard, soft };
 }
 
 export type SecurityMode = "off" | "warn" | "error";
@@ -291,18 +291,24 @@ export function securityMode(config: FlaregateConfig): SecurityMode {
   return v === false ? "off" : v === true || v === "error" ? "error" : "warn";
 }
 
-/** The `security` step for ship: blocks by default (`security: "error"`); `"warn"` never blocks. */
+/**
+ * The `security` step for ship.
+ * - `"error"` (default): hard findings fail; soft findings warn.
+ * - `"warn"`: every finding is non-blocking (`!`).
+ * - `false`: skipped.
+ */
 export function securityStep(root: string, config: FlaregateConfig): StepResult {
   const mode = securityMode(config);
   if (mode === "off")
     return { name: "security", ok: true, skipped: true, ms: 0, output: "disabled" };
   const start = performance.now();
-  const { findings } = runSecurityScan(root, config);
+  const { hard, soft } = runSecurityScan(root, config);
   const ms = performance.now() - start;
+  const findings = [...hard, ...soft];
   if (findings.length === 0) return { name: "security", ok: true, ms, output: "" };
   const output = findings.map(formatFinding).join("\n");
   const fixes = findings.map((f) => f.fix);
-  return mode === "error"
-    ? { name: "security", ok: false, ms, output, fixes }
-    : { name: "security", ok: true, warn: true, ms, output, fixes };
+  if (mode === "error" && hard.length > 0)
+    return { name: "security", ok: false, ms, output, fixes };
+  return { name: "security", ok: true, warn: true, ms, output, fixes };
 }
