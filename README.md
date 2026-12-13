@@ -96,7 +96,7 @@ flaregate itself is built with `bun build --target node` and runs under Node or 
    - tests using `exports.default` / `SELF` depend on the closure of the wrangler `main`;
    - flaredump / `.cfreplay.json` crash ruleset seeds (and optional oversize escalation).
 7. **Tests.** Cone tests, colocated tests (`x.ts` to `x.test.ts`, or `test/` mirrors) and runtime edges, split into Bun and Worker.
-8. **Full-sweep triggers.** Mode becomes `full` (every test) when any changed or deleted file matches `fullSweep` (wrangler config, tsconfig, lockfiles, `package.json` unless only its scripts or metadata changed, `vitest.config.*`, and so on), when an ambient `.d.ts` changes, when crash ruleset escalates `oversize: "full-sweep"`, or when infected tests exceed `fullSweepThreshold`. `ship` lint/tsc follow infected vs full the same way; tests in `ship` always run in full.
+8. **Full-sweep triggers.** Mode becomes `full` (every test) when any changed or deleted file matches `fullSweep` (wrangler config, tsconfig, lockfiles, `package.json` unless only its scripts or metadata changed, `vitest.config.*`, and so on), when crash ruleset escalates `oversize: "full-sweep"`, or when infected tests exceed `fullSweepThreshold`. Ambient `.d.ts` edits stay infected for lint/tsc but do not force a full test sweep. `ship` lint/tsc follow infected vs full the same way; tests in `ship` always run in full.
 
 The plan is written to `.cache/affected/plan.json`.
 

@@ -148,10 +148,13 @@ describe("full sweep and runtime edges", () => {
     expect(p.tests.bun.length).toBe(p.allTests.bun.length);
   });
 
-  test("ambient .d.ts forces full sweep", () => {
+  test("ambient .d.ts stays infected (no full test sweep)", () => {
     const root = mkRepo({ ...base(), "src/globals.d.ts": "declare const X: number;\n" });
     write(root, "src/globals.d.ts", "declare const X: string;\n");
-    expect(plan(root).mode).toBe("full");
+    const p = plan(root);
+    expect(p.mode).toBe("infected");
+    expect(p.affected).toContain("src/globals.d.ts");
+    expect(p.fullSweep.join()).not.toContain("ambient");
   });
 
   const workerRepo = (): Record<string, string> => ({

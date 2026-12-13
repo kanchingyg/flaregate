@@ -392,6 +392,15 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         "note",
         `EXISTING "check" script kept — agents must run \`bun run ${gateNames.check}\` (and \`bun run ${gateNames.ship}\`), never the legacy check`,
       );
+    if (
+      isObj(pkg.overrides) ||
+      isObj(pkg.resolutions) ||
+      (isObj(pkg.pnpm) && isObj((pkg.pnpm as Record<string, unknown>).overrides))
+    )
+      add(
+        "note",
+        "package overrides detected: use `bun run flaregate` (not bare `npx`/`bunx`) — overrides can make npx fail with EOVERRIDE",
+      );
   }
 
   // 2. devDependencies

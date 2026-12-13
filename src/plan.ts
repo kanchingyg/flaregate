@@ -3,7 +3,7 @@ import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
 import { applyCrashRules } from "./crash.ts";
 import { type Baseline, changedFiles, listFiles, resolveBaseline } from "./git.ts";
-import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
+import { buildGraph, closure, type Graph, type ModuleInfo } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
 import { detectTestRunner, owningWorkspace, vitestList, workspaceDirs } from "./workspace.ts";
 
@@ -293,7 +293,7 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     }
   }
 
-  const { graph, ctx } = buildGraph(root, config);
+  const { graph } = buildGraph(root, config);
   const fullGlobs = config.fullSweep.map(globToRegExp);
   const fullSweep: string[] = [];
   for (const p of affected) {
@@ -302,13 +302,8 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     fullSweep.push(`changed ${p}`);
   }
   for (const p of deletedSet) if (matchesAny(p, fullGlobs)) fullSweep.push(`deleted ${p}`);
-  for (const p of affected) {
-    if (!p.endsWith(".d.ts") || !existsSync(join(root, p))) continue;
-    const info = graph.modules.get(p) ?? parseModule(ctx, p, readFileSync(join(root, p), "utf8"));
-    if (!info.isModule && info.imports.length === 0) {
-      fullSweep.push(`ambient declaration ${p}`);
-    }
-  }
+  // Ambient `.d.ts` stays in `affected` for lint/tsc but does **not** force a full test sweep —
+  // monorepos often add shim declarations while editing one package (edgeever dogfood).
 
   // Deleted-file importers.
   const deleted = sorted(deletedSet);

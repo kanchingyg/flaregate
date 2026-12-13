@@ -1061,7 +1061,7 @@ function buildPlan(opts) {
         deletedSet.add(c.from);
     }
   }
-  const { graph, ctx } = buildGraph(root, config);
+  const { graph } = buildGraph(root, config);
   const fullGlobs = config.fullSweep.map(globToRegExp);
   const fullSweep = [];
   for (const p of affected) {
@@ -1074,14 +1074,6 @@ function buildPlan(opts) {
   for (const p of deletedSet)
     if (matchesAny(p, fullGlobs))
       fullSweep.push(`deleted ${p}`);
-  for (const p of affected) {
-    if (!p.endsWith(".d.ts") || !existsSync7(join7(root, p)))
-      continue;
-    const info = graph.modules.get(p) ?? parseModule(ctx, p, readFileSync7(join7(root, p), "utf8"));
-    if (!info.isModule && info.imports.length === 0) {
-      fullSweep.push(`ambient declaration ${p}`);
-    }
-  }
   const deleted = sorted(deletedSet);
   const deletedImporters = findDeletedImporters(root, base, graph, deleted);
   const testGlobs = config.tests.map(globToRegExp);
@@ -2130,6 +2122,8 @@ function runInit(root, opts) {
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
     if (gateNames.check.startsWith("fg:"))
       add("note", `EXISTING "check" script kept — agents must run \`bun run ${gateNames.check}\` (and \`bun run ${gateNames.ship}\`), never the legacy check`);
+    if (isObj(pkg.overrides) || isObj(pkg.resolutions) || isObj(pkg.pnpm) && isObj(pkg.pnpm.overrides))
+      add("note", "package overrides detected: use `bun run flaregate` (not bare `npx`/`bunx`) — overrides can make npx fail with EOVERRIDE");
   }
   {
     const pkg = JSON.parse(readFileSync10(pkgPath, "utf8"));
