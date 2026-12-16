@@ -2,9 +2,9 @@
 
 # 🚦 flaregate
 
-**A blast-radius test gate for Cloudflare Workers repos written by AI agents.**
+**A test gate for Cloudflare Workers repos that AI agents write.**
 
-After every edit it finds the files changed since the last green commit, then runs lint, a full typecheck and only the tests those changes can reach. Before you ship, it runs everything once and records the result.
+After each edit, flaregate finds what changed since the last green commit and runs lint, a full typecheck and only the tests those changes can reach. Before you ship, it runs everything once and records the result.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](package.json)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933?logo=node.js&logoColor=white)](package.json)
@@ -31,7 +31,7 @@ npx github:kanchingyg/flaregate init      # or: bunx github:kanchingyg/flaregate
 
 Run it in a git repo that has a `package.json`. Flags: `--no-install`, `--ref <sha>` (the commit to pin, default `main`).
 
-`init` is safe to repeat: it copies every file it modifies to `<file>.bak` (gitignored), merges JSON instead of replacing it, and changes nothing on a second run.
+You can run `init` again safely. It backs up every file it modifies to `<file>.bak` (gitignored), merges JSON instead of replacing it, and does nothing on a second run.
 
 <details>
 <summary><b>What <code>init</code> adds</b></summary>
@@ -96,7 +96,7 @@ Also available: `flaregate plan` (print the plan JSON), `flaregate mark-green`, 
 
 ## Output
 
-Built for agents: the default output is as small as it can be while staying actionable.
+Output is short by default, so an agent reads only what it needs to act.
 
 | Mode | On pass | On fail |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ flowchart LR
 2. **Affected.** Everything changed since the baseline: committed, staged, unstaged and untracked. Deleted files, and the old path of renames, are listed separately.
 3. **Import graph.** Built with `oxc-parser` and `oxc-resolver` (tsconfig paths and references, `.js` → `.ts` aliasing, `workerd` conditions). Static, dynamic and `require` imports and re-exports are tracked, including imported non-source files (`.sql`, `.json`, …).
    - A template-literal dynamic import (``import(`./h/${n}.ts`)``) links every file it can load.
-   - A fully dynamic `import(x)` marks its file as always affected. This over-includes on purpose.
+   - A fully dynamic `import(x)` marks its file as always affected. This over-includes deliberately: a missed test costs more than an extra one.
 4. **Cone.** A reverse-only transitive walk from the affected files: who imports them, who imports those, and so on. It never walks forward into dependencies.
 5. **Deleted files.** Importers of a deleted path are found through unresolved specifiers and `git grep` on the baseline, and seed the cone.
 6. **Runtime-only edges** that imports can't show:
@@ -186,7 +186,7 @@ Optional `flaregate.config.json`, or a `"flaregate"` key in `package.json`. Keys
 | `FLAREGATE_REPO` | Default repo for `verify`. |
 | `FLAREGATE_DISABLE=1` | Kill switch: every Claude hook exits 0 immediately. |
 
-**The stop hook can't brick a session.** It fails open: an internal flaregate error, or a missing `tsc`/`biome`/`vitest`, prints one line and exits 0. Only a real check failure blocks, by printing `{"decision":"block","reason":…}` and exiting 0 (more reliable than exit 2).
+**The stop hook fails open, so it can't lock up a session.** an internal flaregate error, or a missing `tsc`/`biome`/`vitest`, prints one line and exits 0. Only a real check failure blocks, by printing `{"decision":"block","reason":…}` and exiting 0 (more reliable than exit 2).
 
 - It re-runs on every stop, including after `stop_hook_active`. Committing does not skip the check.
 - It blocks at most 3 times in a row, counted in `.cache/flaregate/stop-blocks` and reset on a pass or when nothing has changed since the baseline. The 4th stop goes through, so an edit-stop loop can't run forever.
@@ -204,11 +204,11 @@ To tighten later, format the repo in one isolated commit (`biome check --write .
 
 ## Optional tools
 
-`ship` runs `wrangler-doctor` and `exports-shadow` when they are installed. Nothing else is wired in.
+`ship` runs `wrangler-doctor` and `exports-shadow` if they're installed. No other tools are wired in.
 
 ## Working on flaregate
 
-Rebuild with `bun run dist` and commit `dist/` together with the `src/` change. The script is deliberately not named `build`: npm would then try to build a git install, which breaks a SHA-pinned npx.
+Rebuild with `bun run dist` and commit `dist/` together with the `src/` change. Don't rename the `dist` script to `build`: npm would then build git installs, which breaks a SHA-pinned npx.
 
 ## License
 
