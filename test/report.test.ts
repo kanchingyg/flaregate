@@ -119,13 +119,27 @@ describe("output modes", () => {
     const j = JSON.parse(out) as {
       ok: boolean;
       tests: { total: number };
-      steps: { name: string; ok: boolean; skipped: boolean; ms: number; errors: string[] }[];
+      steps: {
+        name: string;
+        ok: boolean;
+        skipped: boolean;
+        ms: number;
+        errors: string[];
+        fixes: string[];
+      }[];
     };
     expect(j.ok).toBe(false);
     expect(j.tests.total).toBe(3);
     expect(j.steps.map((s) => s.name)).toEqual(["lint", "tsc", "worker"]);
     expect(j.steps[1]?.errors[0]).toContain("src/a.ts:3:7");
-    expect(j.steps[2]).toEqual({ name: "worker", ok: true, skipped: true, ms: 12, errors: [] });
+    expect(j.steps[2]).toEqual({
+      name: "worker",
+      ok: true,
+      skipped: true,
+      ms: 12,
+      errors: [],
+      fixes: [],
+    });
   });
 
   test("verbose: full raw output of passing and failing steps", () => {

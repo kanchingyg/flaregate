@@ -4,16 +4,35 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.ts";
-import { buildPlan, WRANGLER_NAMES } from "../plan.ts";
+import {
+  buildPlan,
+  findWranglerConfigs,
+  findWranglerTemplates,
+  WRANGLER_NAMES,
+} from "../plan.ts";
 import { parseJsonc } from "../util.ts";
-import { detectLinter, detectTestRunner } from "../workspace.ts";
+import {
+  detectLinter,
+  detectTestRunner,
+  monorepoPackageDirs,
+  workspaceDirs,
+} from "../workspace.ts";
+
+/** Generated / build paths biome must never lint (template + init merge). */
+export const BIOME_DENY_INCLUDES = [
+  "!**/worker-configuration.d.ts",
+  "!**/.wrangler",
+  "!**/.react-router",
+  "!**/.react-router/**",
+  "!**/dist",
+  "!**/dist/**",
+] as const;
 
 export interface InitOpts {
   install: boolean;
@@ -24,14 +43,18 @@ export interface InitOpts {
 export const REPO_SPEC = "github:kanchingyg/flaregate";
 const TARBALL = "https://codeload.github.com/kanchingyg/flaregate/tar.gz/";
 /**
- * flaregate is never a dependency: it runs through a pinned `npx`, so deploy builds never fetch it.
- * A git spec so private-repo access uses the developer's git credentials. A full 40-char SHA is cut
- * to 12: npx can't install `github:…#<full sha>` ("GitFetcher requires an Arborist constructor").
+ * flaregate is never a dependency: it runs through a pinned github package, so deploy builds never
+ * fetch it. Bun 1.4's `bunx github:…` cannot resolve the package bin, so the launcher uses
+ * `npx --package=github:… flaregate` (agents still only type `bun run check` / `bun run ship`).
+ * A full 40-char SHA is cut to 12: github fetchers choke on a bare 40-char sha in the URL fragment.
  */
-export const runner = (ref = "main"): string =>
-  `npx -y ${REPO_SPEC}#${/^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref}`;
+export const runner = (ref = "main"): string => {
+  const pin = /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 12) : ref;
+  return `npx -y --package=${REPO_SPEC}#${pin} flaregate`;
+};
 const isRunner = (s: string): boolean =>
-  s.startsWith(`npx -y ${TARBALL}`) || s.startsWith(`npx -y ${REPO_SPEC}`);
+  (s.includes(REPO_SPEC) || s.includes(TARBALL)) &&
+  (/^(?:bunx|npx) -y /.test(s) || s.includes("--package="));
 
 export interface InitItem {
   status: "done" | "skipped" | "note";
@@ -102,11 +125,14 @@ function writeJsonIfChanged(
   return true;
 }
 
+/** Matches flaregate-owned scripts (including legacy `bun run -s` from older inits). */
+const GATE_SCRIPT = /^(?:flaregate |(?:bun|npm) run (?:-s|--silent) flaregate -- )/;
+
 const scriptsFor = (ref?: string): Record<string, string> => ({
   flaregate: runner(ref),
-  check: "npm run -s flaregate -- check",
-  ship: "npm run -s flaregate -- ship",
-  verify: "npm run -s flaregate -- verify",
+  check: "bun run --silent flaregate -- check",
+  ship: "bun run --silent flaregate -- ship",
+  verify: "bun run --silent flaregate -- verify",
   typecheck: "tsc --noEmit",
   lint: "biome check .",
   "test:worker": "vitest run .worker.",
@@ -129,6 +155,26 @@ const INSTALL_CMD: Record<PackageManager, string[]> = {
   npm: ["npm", "install", "-D"],
 };
 
+/** True when this root is a pnpm/npm/yarn workspace that needs root-scoped adds (`-w`). */
+export function isWorkspaceRoot(root: string): boolean {
+  if (existsSync(join(root, "pnpm-workspace.yaml"))) return true;
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      workspaces?: unknown;
+    };
+    return pkg.workspaces != null;
+  } catch {
+    return false;
+  }
+}
+
+/** Argv for installing the listed package specs with the repo's package manager. */
+export function installDevArgs(pm: PackageManager, root: string, specs: string[]): string[] {
+  if (pm === "pnpm" && isWorkspaceRoot(root)) return ["pnpm", "add", "-Dw", ...specs];
+  const base = INSTALL_CMD[pm];
+  return [...base, ...specs];
+}
+
 /** The repo's package manager: `packageManager` in package.json, else its lockfile, else npm. */
 export function detectPackageManager(root: string): PackageManager {
   try {
@@ -147,9 +193,13 @@ export function detectPackageManager(root: string): PackageManager {
   return "npm";
 }
 
-export const CLAUDE_STOP = "npm run -s flaregate -- hook stop";
+export const CLAUDE_STOP = "bun run --silent flaregate -- hook stop";
 /** Hook commands written by older inits; replaced on re-run. */
-const LEGACY_STOP = ["npx --no-install flaregate hook stop"];
+const LEGACY_STOP = [
+  "npx --no-install flaregate hook stop",
+  "npm run -s flaregate -- hook stop",
+  "bun run -s flaregate -- hook stop",
+];
 
 function hasHook(list: unknown, command: string): boolean {
   if (!Array.isArray(list)) return false;
@@ -234,13 +284,36 @@ export function applyBaseline(
   return cfg;
 }
 
+/** Nested package dirs (repo-relative) when the git root has no package.json of its own. */
+export function findNestedPackageDirs(root: string): string[] {
+  const out = new Set(monorepoPackageDirs(root));
+  for (const w of findWranglerConfigs(root)) {
+    const d = dirname(w).replace(/\\/g, "/");
+    if (d !== "." && existsSync(join(root, d, "package.json"))) out.add(d);
+  }
+  return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 export function runInit(root: string, opts: InitOpts): InitItem[] {
   const items: InitItem[] = [];
   const add = (status: InitItem["status"], text: string): void => {
     items.push({ status, text });
   };
   const pkgPath = join(root, "package.json");
-  if (!existsSync(pkgPath)) throw new Error("flaregate init: no package.json in the repo root");
+  if (!existsSync(pkgPath)) {
+    const nested = findNestedPackageDirs(root);
+    if (!nested.length)
+      throw new Error("flaregate init: no package.json in the repo root (and no nested Worker package found)");
+    const name = root.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "app";
+    writeFileSync(
+      pkgPath,
+      `${JSON.stringify({ name, private: true, workspaces: nested }, null, 2)}\n`,
+    );
+    add(
+      "done",
+      `scaffolded root package.json (repo had none) with workspaces: ${nested.join(", ")}`,
+    );
+  }
 
   const gateNames = { check: "check", ship: "ship", verify: "verify" };
   // 1. package.json scripts
@@ -261,7 +334,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     // A gate command whose name the repo already uses for something else gets an `fg:` name.
     for (const k of ["check", "ship", "verify"]) {
       const cur = scripts[k];
-      if (typeof cur === "string" && !/^(?:flaregate |npm run -s flaregate -- )/.test(cur)) {
+      if (typeof cur === "string" && !GATE_SCRIPT.test(cur)) {
         wanted[`fg:${k}`] = wanted[k] as string;
         delete wanted[k];
       }
@@ -269,13 +342,13 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     for (const k of ["check", "ship", "verify"] as const)
       gateNames[k] = k in wanted ? k : `fg:${k}`;
     for (const [k, v] of Object.entries(wanted)) {
-      // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` needed the old devDependency).
+      // Re-pin and migrate scripts flaregate itself wrote (`flaregate …` / npm→bun wrappers).
       const ours =
         k in scripts &&
         typeof scripts[k] === "string" &&
         (k === "flaregate"
           ? isRunner(scripts[k] as string)
-          : /^flaregate /.test(scripts[k] as string));
+          : GATE_SCRIPT.test(scripts[k] as string));
       if (ours && scripts[k] !== v) {
         scripts[k] = v;
         added.push(k);
@@ -311,9 +384,23 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         : "package.json scripts already present",
     );
     if (dropped)
-      add("done", "package.json: removed the flaregate dependency (it now runs via npx)");
+      add("done", "package.json: removed the flaregate dependency (it now runs via bunx)");
     if (kept.length)
       add("skipped", `package.json scripts kept (already defined): ${kept.join(", ")}`);
+    if (gateNames.check.startsWith("fg:"))
+      add(
+        "note",
+        `EXISTING "check" script kept — agents must run \`bun run ${gateNames.check}\` (and \`bun run ${gateNames.ship}\`), never the legacy check`,
+      );
+    if (
+      isObj(pkg.overrides) ||
+      isObj(pkg.resolutions) ||
+      (isObj(pkg.pnpm) && isObj((pkg.pnpm as Record<string, unknown>).overrides))
+    )
+      add(
+        "note",
+        "package overrides detected: use `bun run flaregate` (not bare `npx`/`bunx`) — overrides can make npx fail with EOVERRIDE",
+      );
   }
 
   // 2. devDependencies
@@ -325,11 +412,32 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     const have = (n: string): boolean =>
       (isObj(pkg.dependencies) && n in pkg.dependencies) ||
       (isObj(pkg.devDependencies) && n in pkg.devDependencies);
+    const haveTypescriptAnywhere = (): boolean => {
+      if (have("typescript")) return true;
+      for (const d of workspaceDirs(root)) {
+        try {
+          const w = JSON.parse(readFileSync(join(root, d, "package.json"), "utf8")) as Record<
+            string,
+            unknown
+          >;
+          if (
+            (isObj(w.dependencies) && "typescript" in w.dependencies) ||
+            (isObj(w.devDependencies) && "typescript" in w.devDependencies)
+          )
+            return true;
+        } catch {
+          /* skip */
+        }
+      }
+      return false;
+    };
     const cfg = loadConfig(root);
     const skip = new Set<string>();
     if (detectLinter(root, cfg) !== "biome") skip.add("@biomejs/biome");
     if (detectTestRunner(root, cfg) === "vitest" || have("@cloudflare/vitest-pool-workers"))
       skip.add("@cloudflare/vitest-plugin");
+    // Never force typescript@7 onto a monorepo that already pins TS elsewhere.
+    if (haveTypescriptAnywhere()) skip.add("typescript");
     const missing = DEV_DEPS.filter((d) => !have(d.name) && !skip.has(d.name));
     if (!opts.install)
       add(
@@ -339,9 +447,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     else if (missing.length === 0) add("skipped", "devDependencies already installed");
     else {
       const pm = detectPackageManager(root);
-      const [cmd, ...pmArgs] = INSTALL_CMD[pm] as [string, ...string[]];
+      const argv = installDevArgs(
+        pm,
+        root,
+        missing.map((m) => m.spec),
+      );
+      const [cmd, ...pmArgs] = argv as [string, ...string[]];
       // Windows needs the shell for the .cmd shim; no spec contains a cmd metacharacter.
-      const r = spawnSync(cmd, [...pmArgs, ...missing.map((m) => m.spec)], {
+      const r = spawnSync(cmd, pmArgs, {
         cwd: root,
         stdio: "inherit",
         shell: process.platform === "win32",
@@ -373,7 +486,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     add("skipped", "biome.json not written (the repo lints with ESLint, or lint is off)");
   else {
     const file = join(root, "biome.json");
-    const tpl = readTemplate("biome.json");
+    // Template keeps `"root": false` so flaregate's own Biome does not see a nested root;
+    // consumer installs are the project root, so strip that flag when writing.
+    const consumerBiome = (raw: string): string => {
+      const o = parseJsonc<Record<string, unknown>>(raw);
+      delete o.root;
+      return `${JSON.stringify(o, null, 2)}\n`;
+    };
+    const tpl = consumerBiome(readTemplate("biome.json"));
     if (!existsSync(file)) {
       writeFileSync(file, tpl);
       add("done", "biome.json created from template");
@@ -391,18 +511,18 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
       const cur = parseJsonc<Record<string, unknown>>(text);
       const next = structuredClone(cur);
       mergeMissing(next, parseJsonc<Record<string, unknown>>(tpl));
+      delete next.root;
       const linter = ensureObj(next, "linter");
       const rules = ensureObj(linter, "rules");
       const nursery = ensureObj(rules, "nursery");
       nursery.noFloatingPromises = "error";
       const domains = ensureObj(linter, "domains");
       domains.types = "all";
-      // `wrangler types` output is generated and full of `any`: never lint it.
+      // Generated / build output: never lint it.
       const files = ensureObj(next, "files");
       const includes = Array.isArray(files.includes) ? (files.includes as string[]) : ["**"];
-      if (!includes.some((g) => g.includes("worker-configuration.d.ts"))) {
-        files.includes = [...includes, "!**/worker-configuration.d.ts"];
-      }
+      const extra = BIOME_DENY_INCLUDES.filter((g) => !includes.includes(g));
+      if (extra.length) files.includes = [...includes, ...extra];
       const changed = writeJsonIfChanged(file, cur, next, detectIndent(text));
       add(
         changed ? "done" : "skipped",
@@ -413,7 +533,14 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
 
   // 4. vitest.config.ts
   {
-    const wr = WRANGLER_NAMES.find((n) => existsSync(join(root, n)));
+    const found = findWranglerConfigs(root);
+    const wr = found[0] ?? WRANGLER_NAMES.find((n) => existsSync(join(root, n)));
+    const templates = findWranglerTemplates(root);
+    if (!wr && templates.length)
+      add(
+        "note",
+        `wrangler config only as template (${templates.join(", ")}): copy to wrangler.toml/json before ship dry-run`,
+      );
     const hasVitest = ["ts", "mts", "js", "mjs"].some((e) =>
       existsSync(join(root, `vitest.config.${e}`)),
     );
@@ -434,7 +561,7 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
     }
   }
 
-  // 5. Claude hooks (the stop hook is the only one: ship runs in CI, formatting is `check`)
+  // 5. Claude Stop hook (portable `hook check` is documented for Cursor/OpenCode/shell agents)
   {
     const file = join(root, ".claude", "settings.json");
     const text = existsSync(file) ? readFileSync(file, "utf8") : "{}";
@@ -455,42 +582,26 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
         ? ".claude/settings.json hooks merged"
         : ".claude/settings.json hooks already present",
     );
+    add(
+      "note",
+      `Other agents (Cursor, OpenCode, OpenRouter tools): run \`bun run flaregate -- hook check\` after edits (exit 0/1); follow AGENTS.md for check/ship/verify`,
+    );
   }
 
-  // 6. GitHub workflow: `ship` runs in GitHub Actions, never inside the Workers Builds deploy.
+  // 6. No GitHub Actions workflow: flaregate is local/dev-only; remote truth is Workers Builds
+  //    (verify polls those check runs). Never install or run flaregate under WORKERS_CI=1.
   {
     const wf = join(root, ".github", "workflows", "flaregate.yml");
-    const wfDir = join(root, ".github", "workflows");
-    const others = existsSync(wfDir)
-      ? readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f) && f !== "flaregate.yml")
-      : [];
-    const install: Record<PackageManager, string> = {
-      bun: "bun install --frozen-lockfile",
-      pnpm: "npx -y pnpm install --frozen-lockfile",
-      yarn: "yarn install --frozen-lockfile",
-      npm: "npm ci",
-    };
-    if (!existsSync(wf) && others.length > 0)
-      // The repo already has CI (with its own setup: secrets, toolchains): don't add a second,
-      // likely broken, full run next to it.
+    if (existsSync(wf))
       add(
         "note",
-        `.github/workflows/flaregate.yml not written (CI exists: ${others.join(", ")}). Run \`npm run ${gateNames.ship}\` locally, or add it as a step there.`,
+        `.github/workflows/flaregate.yml is obsolete (ship is local-only): delete it; use \`bun run ${gateNames.ship}\` locally and \`bun run ${gateNames.verify}\` after push`,
       );
-    else {
-      const r = writeSafe(
-        wf,
-        readTemplate("flaregate.yml")
-          .replace("run: npm ci", `run: ${install[detectPackageManager(root)]}`)
-          .replace("run: npm run ship", `run: npm run ${gateNames.ship}`),
-      );
-      add(r === "unchanged" ? "skipped" : "done", `.github/workflows/flaregate.yml ${r}`);
-    }
     const gate = join(root, "scripts", "ci-gate.mjs");
     if (existsSync(gate) && readFileSync(gate, "utf8").includes("flaregate"))
       add(
         "note",
-        "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (ship now runs in GitHub Actions)",
+        "scripts/ci-gate.mjs runs flaregate inside Workers Builds: delete it and remove it from the build command (flaregate is dev-side only)",
       );
   }
 

@@ -15,14 +15,15 @@ const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
 Usage: flaregate <command> [options]
 
 Commands:
-  init [--no-install] [--ref <sha>]          Set up scripts (pinned npx), hook, biome, workflow, docs
+  init [--no-install] [--ref <sha>]          Set up scripts (pinned bunx), Claude hook, biome, docs
   check [--base <ref>]                       Lint, typecheck and test only the infected files
-  ship                                       Full gate: ci lint, tsc, all tests, dry-run deploy
+  ship                                       Full local gate: ci lint, tsc, all tests, dry-run
   verify [sha] [--repo o/r] [--timeout s] [--grace s]
                                              Wait for the Workers Builds verdict via gh
   plan [--base <ref>]                        Print the infected-file plan as JSON
   mark-green                                 Record HEAD as the last green commit
-  hook stop                                  Claude Code stop hook (JSON on stdin)
+  hook stop                                  Claude Code stop hook (JSON decision on stdout)
+  hook check                                 Portable exit 0/1 check (Cursor/OpenCode/shell)
 
 Output (check, ship, verify):
   (default)        One line on pass; on fail only the failing steps, de-noised,

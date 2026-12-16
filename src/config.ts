@@ -3,6 +3,28 @@ import { join } from "node:path";
 import { parseJsonc } from "./util.ts";
 
 /**
+ * Opinionated flaredump / `.cfreplay.json` → infected-cone ruleset.
+ * All fields optional in user config; defaults are applied in `crashRulesOf`.
+ */
+export interface CrashRules {
+  enabled: boolean;
+  /** Capture files to discover. */
+  globs: string[];
+  /** Regression tests always seeded into the cone. */
+  regressionGlobs: string[];
+  /** `always` permanent seed; `until-green` until clean ship; `off` discover only. */
+  pin: "always" | "until-green" | "off";
+  /** Stack/imported file count above this escalates via `oversize`. */
+  maxAffectedFiles: number;
+  /** When the crash cone is oversized. */
+  oversize: "full-worker" | "full-sweep" | "cap";
+  /** Re-replay capture with flaredump before accepting green (when bridge/CLI present). */
+  requireReplay: boolean;
+  /** Capture with no matching regression test. */
+  failOnOrphan: "warn" | "error" | "ignore";
+}
+
+/**
  * flaregate works from the git root (it resolves it even when run from a subfolder). Every
  * `wrangler.{jsonc,json,toml}` in the repo is a Worker: each gets its own dry-run in `ship` and its
  * own runtime edges. Set `wranglerConfigs` to pick them by hand.
@@ -20,7 +42,11 @@ export interface FlaregateConfig {
   migrations: string[];
   /** Above this many infected tests, just run all of them. */
   fullSweepThreshold: number;
-  /** Static security checks in `ship`: "warn" (default, never blocks), true/"error" (blocks), false (off). */
+  /**
+   * Static security checks in `ship`: true/"error" (default) blocks only hard findings
+   * (tracked `.dev.vars`, wrangler secret vars, missing lockfile); heuristics (D1 / isolate
+   * state / SSRF-ish fetch) warn. `"warn"` never blocks; `false` disables.
+   */
   security: boolean | "warn" | "error";
   /** Linter: "auto" (ESLint if the repo has an ESLint config, else Biome), "biome", "eslint", "none". */
   lint: "auto" | "biome" | "eslint" | "none";
@@ -34,6 +60,8 @@ export interface FlaregateConfig {
   wranglerConfigs?: string[];
   /** Configs `ship` dry-runs. Unset: every Worker whose assets are built; `false`: none. */
   dryRun?: string[] | false;
+  /** Flaredump crash → infected cone policy. */
+  crashRules?: Partial<CrashRules>;
 }
 
 export const DEFAULT_CONFIG: FlaregateConfig = {
@@ -53,9 +81,19 @@ export const DEFAULT_CONFIG: FlaregateConfig = {
   ],
   migrations: ["migrations/**/*.sql", "**/migrations/**/*.sql"],
   fullSweepThreshold: 200,
-  security: "warn",
+  security: "error",
   lint: "auto",
   testRunner: "auto",
+  crashRules: {
+    enabled: true,
+    globs: ["**/*.cfreplay.json"],
+    regressionGlobs: ["**/*.{cfreplay,flaredump}.worker.{test,spec}.{ts,tsx,mts,js,mjs}"],
+    pin: "until-green",
+    maxAffectedFiles: 40,
+    oversize: "full-worker",
+    requireReplay: false,
+    failOnOrphan: "warn",
+  },
 };
 
 export const PLAN_PATH = ".cache/affected/plan.json";
@@ -79,11 +117,18 @@ export function loadConfig(repoRoot: string): FlaregateConfig {
   const extend = (k: "fullSweep" | "migrations" | "workerTests") => [
     ...new Set([...DEFAULT_CONFIG[k], ...(user[k] ?? [])]),
   ];
+  const crashRules = {
+    ...DEFAULT_CONFIG.crashRules,
+    ...(user.crashRules ?? {}),
+    globs: user.crashRules?.globs ?? DEFAULT_CONFIG.crashRules?.globs,
+    regressionGlobs: user.crashRules?.regressionGlobs ?? DEFAULT_CONFIG.crashRules?.regressionGlobs,
+  };
   return {
     ...DEFAULT_CONFIG,
     ...user,
     fullSweep: extend("fullSweep"),
     migrations: extend("migrations"),
     workerTests: extend("workerTests"),
+    crashRules,
   };
 }

@@ -31,6 +31,8 @@ export interface StepResult {
   missing?: boolean;
   ms: number;
   output: string;
+  /** Agent-facing fix sketches (e.g. security). */
+  fixes?: string[];
 }
 
 /** Runs a command capturing combined output; never throws. */

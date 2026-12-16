@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
+import { applyCrashRules } from "./crash.ts";
 import { type Baseline, changedFiles, listFiles, resolveBaseline } from "./git.ts";
-import { buildGraph, closure, type Graph, type ModuleInfo, parseModule } from "./graph.ts";
+import { buildGraph, closure, type Graph, type ModuleInfo } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, trySh } from "./util.ts";
 import { detectTestRunner, owningWorkspace, vitestList, workspaceDirs } from "./workspace.ts";
 
@@ -20,14 +21,22 @@ export interface Plan {
   deleted: string[];
   cone: string[];
   runtimeEdges: string[];
+  /** Crash-ruleset warnings (orphan captures, oversize cap, …). */
+  crashWarnings?: string[];
+  /** Orphan captures when failOnOrphan is error — ship/check should fail. */
+  crashOrphans?: string[];
   tests: TestSplit;
   allTests: TestSplit;
+  /** Lintable files in the blast radius (`affected ∪ cone`). */
   lintFiles: string[];
   /** Test runner in use; for "vitest", `projects` maps each test file to its vitest project. */
   runner?: "split" | "vitest";
   projects?: Record<string, string>;
-  /** Workspaces (monorepo) owning a changed file or one in the cone: the ones to typecheck. */
-  workspaces?: { all: string[]; affected: string[] };
+  /**
+   * Workspaces to typecheck. `affected` is already every workspace when `mode === "full"`.
+   * `includeRoot`: also typecheck the root project (root-owned files, or full mode).
+   */
+  workspaces?: { all: string[]; affected: string[]; includeRoot: boolean };
 }
 
 export interface BuildPlanOpts {
@@ -50,6 +59,54 @@ interface WranglerInfo {
 }
 
 export const WRANGLER_NAMES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+const WRANGLER_NAME_SET = new Set(WRANGLER_NAMES);
+/** Template / example names that are not a real Worker config yet. */
+const WRANGLER_TEMPLATE_RE = /^wrangler\.(?:toml|jsonc?)\.(?:template|example|sample)$/i;
+
+/**
+ * Walk the tree for on-disk wrangler configs (includes gitignored files; skips node_modules).
+ * Sorted shallow-first so a root Worker wins over nested ones for init defaults.
+ */
+export function findWranglerConfigs(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const childRel = rel ? posix.join(rel, e.name) : e.name;
+      if (e.isDirectory()) walk(join(dir, e.name), childRel);
+      else if (e.isFile() && WRANGLER_NAME_SET.has(e.name)) out.push(childRel);
+    }
+  };
+  walk(root, "");
+  return out.sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
+}
+
+/** On-disk wrangler.*.template / .example / .sample paths (repo-relative). */
+export function findWranglerTemplates(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const childRel = rel ? posix.join(rel, e.name) : e.name;
+      if (e.isDirectory()) walk(join(dir, e.name), childRel);
+      else if (e.isFile() && WRANGLER_TEMPLATE_RE.test(e.name)) out.push(childRel);
+    }
+  };
+  walk(root, "");
+  return out.sort(cmp);
+}
 
 function readWrangler(root: string, rel: string): WranglerInfo {
   const text = readFileSync(join(root, rel), "utf8");
@@ -105,17 +162,30 @@ export function dryRunConfigs(
       skipped.push(`${f} (assets not built)`);
     else run.push(f);
   }
+  if (run.length === 0 && skipped.length === 0) {
+    const templates = findWranglerTemplates(root);
+    if (templates.length)
+      skipped.push(
+        `wrangler only as template (${templates.join(", ")}); copy to wrangler.toml/json before dry-run`,
+      );
+  }
   return { run, skipped };
 }
 
-/** Repo-relative wrangler configs: `config.wranglerConfigs`, else every tracked one, root first. */
+/**
+ * Repo-relative wrangler configs: `config.wranglerConfigs`, else union of git-listed and on-disk
+ * (so gitignored `wrangler.toml` still dry-runs), root first.
+ */
 export function wranglerConfigs(root: string, config: FlaregateConfig): string[] {
   if (config.wranglerConfigs)
     return config.wranglerConfigs.filter((f) => existsSync(join(root, f)));
   const names = new Set(WRANGLER_NAMES);
-  return listFiles(root)
-    .filter((f) => names.has(posix.basename(f)) && !f.split("/").includes("node_modules"))
-    .sort((a, b) => a.split("/").length - b.split("/").length || cmp(a, b));
+  const fromGit = listFiles(root).filter(
+    (f) => names.has(posix.basename(f)) && !f.split("/").includes("node_modules"),
+  );
+  return [...new Set([...fromGit, ...findWranglerConfigs(root)])].sort(
+    (a, b) => a.split("/").length - b.split("/").length || cmp(a, b),
+  );
 }
 
 function findDeletedImporters(
@@ -223,7 +293,7 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     }
   }
 
-  const { graph, ctx } = buildGraph(root, config);
+  const { graph } = buildGraph(root, config);
   const fullGlobs = config.fullSweep.map(globToRegExp);
   const fullSweep: string[] = [];
   for (const p of affected) {
@@ -232,30 +302,29 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     fullSweep.push(`changed ${p}`);
   }
   for (const p of deletedSet) if (matchesAny(p, fullGlobs)) fullSweep.push(`deleted ${p}`);
-  for (const p of affected) {
-    if (!p.endsWith(".d.ts") || !existsSync(join(root, p))) continue;
-    const info = graph.modules.get(p) ?? parseModule(ctx, p, readFileSync(join(root, p), "utf8"));
-    if (!info.isModule && info.imports.length === 0) {
-      fullSweep.push(`ambient declaration ${p}`);
-    }
-  }
+  // Ambient `.d.ts` stays in `affected` for lint/tsc but does **not** force a full test sweep —
+  // monorepos often add shim declarations while editing one package (edgeever dogfood).
 
   // Deleted-file importers.
   const deleted = sorted(deletedSet);
   const deletedImporters = findDeletedImporters(root, base, graph, deleted);
 
+  // Tests (needed before opaque-dynamic seeding so test files are excluded).
+  const testGlobs = config.tests.map(globToRegExp);
+  const workerGlobs = config.workerTests.map(globToRegExp);
+
   // Reverse-only cone.
   const seeds = [...affected].filter((p) => graph.reverse.has(p));
-  // A dynamic import with an unknowable target could load anything that changed.
+  // A dynamic import with an unknowable target could load anything that changed —
+  // but only for source modules. Opaque `import(x)` inside tests (loaders, fixtures)
+  // must not seed every test file into the cone on an unrelated edit.
   if (affected.size > 0) {
-    for (const [f, info] of graph.modules) if (info.dynamicOpaque) seeds.push(f);
+    for (const [f, info] of graph.modules) {
+      if (info.dynamicOpaque && !matchesAny(f, testGlobs)) seeds.push(f);
+    }
   }
   for (const f of deletedImporters) seeds.push(f);
   const cone = closure(seeds, graph.reverse);
-
-  // Tests.
-  const testGlobs = config.tests.map(globToRegExp);
-  const workerGlobs = config.workerTests.map(globToRegExp);
   const allTestFiles = sorted([...graph.files].filter((f) => matchesAny(f, testGlobs)));
   const fwd = new Map<string, Set<string>>();
   const fwdClosure = (t: string): Set<string> => {
@@ -345,11 +414,36 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     }
   }
 
+  // Flaredump / cfreplay crash ruleset: seed regressions, escalate oversize cones.
+  const workerMains = workers.map((w) => w.main).filter((m): m is string => !!m);
+  const crash = applyCrashRules({
+    root,
+    config,
+    allTests: allTestFiles,
+    workerMains,
+    allWorkerTests: workerAll,
+    workerTestsForMain: (main) => {
+      const mainFile = [
+        main,
+        ...[".ts", ".tsx", ".js", ".mjs"].map((e) => stripExt(main) + e),
+      ].find((f) => graph.files.has(f));
+      if (!mainFile) return workerAll;
+      const mainClosure = fwdClosure(mainFile);
+      return workerAll.filter((t) =>
+        [...fwdClosure(t)].some((f) => mainClosure.has(f) || f === mainFile),
+      );
+    },
+  });
+  for (const t of crash.tests) infected.add(t);
+  runtimeEdges.push(...crash.edges);
+  fullSweep.push(...crash.fullSweep);
+
   const mode: Plan["mode"] =
     fullSweep.length > 0 || infected.size > config.fullSweepThreshold ? "full" : "infected";
   const chosen = mode === "full" ? new Set(allTestFiles) : infected;
+  const lintable = (p: string): boolean => BIOME_EXT.test(p) && existsSync(join(root, p));
   const lintFiles = sorted(
-    [...affected].filter((p) => BIOME_EXT.test(p) && existsSync(join(root, p))),
+    new Set([...affected, ...cone].filter(lintable)),
   );
 
   let tests: TestSplit = {
@@ -382,7 +476,14 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       const w = owningWorkspace(wsDirs, f);
       if (w) hit.add(w);
     }
-    workspaces = { all: wsDirs, affected: mode === "full" ? wsDirs : sorted(hit) };
+    const includeRoot =
+      mode === "full" ||
+      [...affected].some((f) => !wsDirs.some((w) => f.startsWith(`${w}/`)));
+    workspaces = {
+      all: wsDirs,
+      affected: mode === "full" ? wsDirs : sorted(hit),
+      includeRoot,
+    };
   }
 
   const plan: Plan = {
@@ -394,6 +495,8 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     deleted,
     cone: sorted(cone),
     runtimeEdges,
+    ...(crash.warnings.length ? { crashWarnings: crash.warnings } : {}),
+    ...(crash.orphanErrors.length ? { crashOrphans: crash.orphanErrors } : {}),
     tests,
     allTests,
     lintFiles,

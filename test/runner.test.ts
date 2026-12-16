@@ -19,7 +19,8 @@ describe("missing tools are flagged, not confused with test failures", () => {
   test("biome, tsc and vitest not installed", async () => {
     const root = mkRepo({
       "package.json": "{}\n",
-      "tsconfig.json": "{}\n",
+      // Must be a real project (not an empty stub) so typecheck actually invokes tsc.
+      "tsconfig.json": JSON.stringify({ include: ["*.ts"] }),
       "a.ts": "export {};\n",
     });
     for (const r of [

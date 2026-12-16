@@ -75,9 +75,39 @@ export function hasEslintConfig(root: string): boolean {
   return ESLINT_CONFIGS.some((f) => existsSync(join(root, f)));
 }
 
+/**
+ * Nested package dirs under packages/apps/worker(s) (repo-relative posix).
+ * Shared by eslint detection and init's root package.json scaffold.
+ */
+export function monorepoPackageDirs(root: string): string[] {
+  const out: string[] = [];
+  for (const top of ["packages", "apps", "worker", "workers"]) {
+    const base = join(root, top);
+    if (!existsSync(base)) continue;
+    if (top === "worker" || top === "workers") {
+      if (existsSync(join(base, "package.json"))) out.push(top);
+      continue;
+    }
+    try {
+      for (const e of readdirSync(base, { withFileTypes: true })) {
+        if (e.isDirectory() && existsSync(join(base, e.name, "package.json")))
+          out.push(posix.join(top, e.name));
+      }
+    } catch {
+      /* skip */
+    }
+  }
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Absolute dirs to search for ESLint config: root + monorepo packages. */
+function eslintSearchDirs(root: string): string[] {
+  return [root, ...monorepoPackageDirs(root).map((d) => join(root, d))];
+}
+
 export function detectLinter(root: string, config: FlaregateConfig): "biome" | "eslint" | "none" {
   if (config.lint !== "auto") return config.lint;
-  return hasEslintConfig(root) ? "eslint" : "biome";
+  return eslintSearchDirs(root).some((d) => hasEslintConfig(d)) ? "eslint" : "biome";
 }
 
 export function detectTestRunner(root: string, config: FlaregateConfig): "split" | "vitest" {
@@ -87,6 +117,25 @@ export function detectTestRunner(root: string, config: FlaregateConfig): "split"
   const cmds = scripts.map(([, v]) => v).filter((c) => c !== "vitest run .worker.");
   if (cmds.some((c) => /\bbun\s+test\b/.test(c))) return "split";
   return cmds.some((c) => /\bvitest\b/.test(c)) ? "vitest" : "split";
+}
+
+/**
+ * Leading `KEY=value` tokens from the **root** package.json `test*` scripts
+ * (e.g. `TZ=EST vitest run`). Root-only on purpose: merging every workspace's
+ * env last-write-wins would leak conflicting TZ/NODE_ENV across packages.
+ */
+export function packageScriptEnv(root: string, scriptPrefix = "test"): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(readPkg(root).scripts ?? {})) {
+    if (!k.startsWith(scriptPrefix) || typeof v !== "string") continue;
+    const m = /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+)\s+)+/.exec(v);
+    if (!m) continue;
+    for (const part of m[0].trim().split(/\s+/)) {
+      const eq = part.indexOf("=");
+      if (eq > 0) env[part.slice(0, eq)] = part.slice(eq + 1);
+    }
+  }
+  return env;
 }
 
 /** Test files vitest itself would run, with their project name ("" without projects). */

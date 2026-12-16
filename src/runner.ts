@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { parseJsonc, resolveBin, run, type StepResult, skipped, toPosix } from "./util.ts";
+import { packageScriptEnv } from "./workspace.ts";
 
 /** A required tool is not installed: fails the command, but is not a real check failure. */
 const fail = (name: string, output: string): StepResult => ({
@@ -41,10 +42,11 @@ async function runFiles(
   args: string[],
   files: string[],
   cwd: string,
+  env?: Record<string, string>,
 ): Promise<StepResult> {
   const results: StepResult[] = [];
   for (const chunk of chunkArgs(files))
-    results.push(await run(name, cmd, [...args, ...chunk], { cwd }));
+    results.push(await run(name, cmd, [...args, ...chunk], { cwd, ...(env ? { env } : {}) }));
   if (results.length === 1) return results[0] as StepResult;
   return {
     name,
@@ -76,37 +78,86 @@ export function biomeCi(root: string): Promise<StepResult> {
   return run("lint", node, [bin, "ci", "."], { cwd: root });
 }
 
+type RootTsKind = "missing" | "unreadable" | "solution" | "stub" | "project";
+
+interface RootTsShape {
+  kind: RootTsKind;
+  /** Projects for `tsc -p` (solution expands references; stub may follow `extends`). */
+  projects: string[];
+}
+
 /**
- * The tsconfig files `tsc --noEmit` must check for the root project. A solution-style root
- * (`"files": []` plus `references`) checks nothing by itself, so its references are checked instead.
+ * One parse of the root tsconfig: solution (`files: []` + references), stub (`{}` / extends-only),
+ * or a normal project. Shared by `rootTsProjects` and `typecheck`'s `tsc -b` path.
  */
-export function rootTsProjects(root: string): string[] {
+export function readRootTsShape(root: string): RootTsShape {
   const file = join(root, "tsconfig.json");
-  if (!existsSync(file)) return [];
-  let cfg: { files?: unknown[]; include?: unknown[]; references?: { path?: string }[] };
+  if (!existsSync(file)) return { kind: "missing", projects: [] };
+  let cfg: {
+    files?: unknown[];
+    include?: unknown[];
+    references?: { path?: string }[];
+    extends?: string;
+  };
   try {
     cfg = parseJsonc(readFileSync(file, "utf8"));
   } catch {
-    return ["tsconfig.json"];
+    return { kind: "unreadable", projects: ["tsconfig.json"] };
   }
-  const empty =
+  const hasFiles = Array.isArray(cfg.files) && cfg.files.length > 0;
+  const hasInclude = Array.isArray(cfg.include) && cfg.include.length > 0;
+  const refs = cfg.references ?? [];
+  const emptyList =
     (Array.isArray(cfg.files) && cfg.files.length === 0 && !cfg.include) ||
     (Array.isArray(cfg.include) && cfg.include.length === 0 && !cfg.files?.length);
-  if (!empty || !cfg.references?.length) return ["tsconfig.json"];
-  const out: string[] = [];
-  for (const r of cfg.references) {
-    if (!r.path) continue;
-    const rel = posix.normalize(toPosix(r.path).replace(/^\.\//, ""));
-    out.push(rel.endsWith(".json") ? rel : posix.join(rel, "tsconfig.json"));
+  if (refs.length && (emptyList || (!hasFiles && !hasInclude))) {
+    const out: string[] = [];
+    for (const r of refs) {
+      if (!r.path) continue;
+      const rel = posix.normalize(toPosix(r.path).replace(/^\.\//, ""));
+      out.push(rel.endsWith(".json") ? rel : posix.join(rel, "tsconfig.json"));
+    }
+    return {
+      kind: "solution",
+      projects: out.filter((p) => existsSync(join(root, p))),
+    };
   }
-  return out.filter((p) => existsSync(join(root, p)));
+  if (!hasFiles && !hasInclude && refs.length === 0) {
+    const ext = cfg.extends;
+    if (typeof ext === "string" && (ext.startsWith("./") || ext.startsWith("../"))) {
+      const rel = posix.normalize(toPosix(ext).replace(/^\.\//, ""));
+      const target = rel.endsWith(".json") ? rel : `${rel}.json`;
+      if (existsSync(join(root, target))) return { kind: "stub", projects: [target] };
+    }
+    return { kind: "stub", projects: [] };
+  }
+  return { kind: "project", projects: ["tsconfig.json"] };
 }
 
-export function typecheck(root: string): Promise<StepResult> {
-  if (!existsSync(join(root, "tsconfig.json"))) {
-    return Promise.resolve(skipped("tsc", "no tsconfig.json"));
-  }
-  return tscProjects(root, rootTsProjects(root));
+/** The tsconfig files `tsc --noEmit` must check for the root project. */
+export function rootTsProjects(root: string): string[] {
+  return readRootTsShape(root).projects;
+}
+
+/**
+ * One `tsc -b --noEmit` for solution roots — typechecks the ref graph without a prior warm emit.
+ * Falls back to per-project `-p` when references are not `composite` (common stub layouts).
+ */
+async function tscSolutionBuild(root: string): Promise<StepResult> {
+  const bin = resolveTsc(root, root);
+  if (!bin) return fail("tsc", "typescript is not installed (run: flaregate init)");
+  const r = await run("tsc", node, [bin, "-b", "--pretty", "false", "--noEmit"], { cwd: root });
+  if (!r.ok && /composite|referenced project must/i.test(r.output))
+    return tscProjects(root, rootTsProjects(root), {});
+  return r;
+}
+
+export function typecheck(root: string, opts: { incremental?: boolean } = {}): Promise<StepResult> {
+  const shape = readRootTsShape(root);
+  if (shape.kind === "missing") return Promise.resolve(skipped("tsc", "no tsconfig.json"));
+  // Project references: prefer `tsc -b` so dependent .d.ts do not need a prior manual warm.
+  if (shape.kind === "solution") return tscSolutionBuild(root);
+  return tscProjects(root, shape.projects, opts);
 }
 
 export function bunTests(
@@ -120,7 +171,7 @@ export function bunTests(
   if (list.length === 0) return Promise.resolve(skipped("bun", "no bun tests"));
   // `bun test <path>` treats bare names as filters; force explicit relative paths.
   const args = list.map((f) => (f.startsWith("./") ? f : `./${f}`));
-  return runFiles("bun", "bun", ["test"], args, root);
+  return runFiles("bun", "bun", ["test"], args, root, packageScriptEnv(root));
 }
 
 export function workerTests(root: string, files: string[]): Promise<StepResult> {
@@ -135,7 +186,7 @@ export function workerTests(root: string, files: string[]): Promise<StepResult> 
       ),
     );
   }
-  return runFiles("worker", node, [bin, "run"], files, root);
+  return runFiles("worker", node, [bin, "run"], files, root, packageScriptEnv(root));
 }
 
 function optionalBin(
@@ -203,21 +254,29 @@ export function eslintCheck(root: string, files: string[] | "all"): Promise<Step
 export function typecheckWorkspaces(
   root: string,
   dirs: string[],
-  opts: { includeRoot: boolean },
+  opts: { includeRoot: boolean; incremental?: boolean },
 ): Promise<StepResult> {
+  // Solution root + includeRoot: one `tsc -b` covers the ref graph (same path as typecheck()).
+  if (opts.includeRoot && readRootTsShape(root).kind === "solution") return tscSolutionBuild(root);
   const targets = dirs
     .map((d) => posix.join(d, "tsconfig.json"))
     .filter((p) => existsSync(join(root, p)));
   if (opts.includeRoot)
     for (const p of rootTsProjects(root)) if (!targets.includes(p)) targets.unshift(p);
-  return tscProjects(root, targets);
+  return tscProjects(root, targets, opts);
 }
 
 /** `tsc --noEmit -p <tsconfig>` for each project, a few at a time, with repo-relative paths. */
-async function tscProjects(root: string, projects: string[]): Promise<StepResult> {
+async function tscProjects(
+  root: string,
+  projects: string[],
+  opts: { incremental?: boolean } = {},
+): Promise<StepResult> {
   if (projects.length === 0) return skipped("tsc", "no affected project with a tsconfig.json");
   const bin = resolveTsc(root, root);
   if (!bin) return fail("tsc", "typescript is not installed (run: flaregate init)");
+  const cacheDir = join(root, ".cache/flaregate/tsc");
+  if (opts.incremental) mkdirSync(cacheDir, { recursive: true });
   const start = performance.now();
   const results: StepResult[] = [];
   const queue = [...projects];
@@ -228,12 +287,18 @@ async function tscProjects(root: string, projects: string[]): Promise<StepResult
         const dir = posix.dirname(p);
         const cwd = join(root, dir);
         const wsBin = resolveTsc(cwd, root) ?? bin;
-        const r = await run(
-          "tsc",
-          node,
-          [wsBin, "--noEmit", "--pretty", "false", "-p", posix.basename(p)],
-          { cwd },
-        );
+        const args = [wsBin, "--noEmit", "--pretty", "false", "-p", posix.basename(p)];
+        if (opts.incremental) {
+          // Stable per-project cache so `check` remembers the last run; `ship` skips this.
+          const id = p.replace(/[^A-Za-z0-9._-]+/g, "__");
+          args.push(
+            "--incremental",
+            "true",
+            "--tsBuildInfoFile",
+            join(cacheDir, `${id}.tsbuildinfo`),
+          );
+        }
+        const r = await run("tsc", node, args, { cwd });
         // tsc prints paths relative to its cwd: prefix them so they are repo-relative.
         const output =
           dir === "." ? r.output : r.output.replace(/^(?=\S[^\n]*\(\d+,\d+\): )/gm, `${dir}/`);
@@ -276,6 +341,7 @@ export async function vitestProjects(
     byProject.set(p, [...(byProject.get(p) ?? []), f]);
   }
   const results: StepResult[] = [];
+  const env = packageScriptEnv(root);
   // Sequential: Workers pools of different projects can't share one process safely.
   for (const [p, fs] of byProject) {
     const args = [bin, "run", ...(p ? ["--project", p] : [])];
@@ -284,13 +350,14 @@ export async function vitestProjects(
     const all = files === "all";
     results.push(
       all
-        ? await run("vitest", node, args, { cwd: root })
+        ? await run("vitest", node, args, { cwd: root, env })
         : await runFiles(
             "vitest",
             node,
             args,
             fs.map((f) => join(root, f)),
             root,
+            env,
           ),
     );
   }

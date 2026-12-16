@@ -42,11 +42,10 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
   const rest = await Promise.all([
     plan.workspaces
       ? typecheckWorkspaces(root, plan.workspaces.affected, {
-          includeRoot: plan.affected.some(
-            (f) => !plan.workspaces?.all.some((w) => f.startsWith(`${w}/`)),
-          ),
+          includeRoot: plan.workspaces.includeRoot,
+          incremental: true,
         })
-      : typecheck(root),
+      : typecheck(root, { incremental: true }),
     ...(plan.runner === "vitest" && !plan.projects
       ? [Promise.resolve(vitestListFailed())]
       : plan.projects
@@ -57,6 +56,14 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
           ]),
   ]);
   const results = [lint, ...rest];
+  if (plan.crashOrphans?.length) {
+    results.push({
+      name: "crash-rules",
+      ok: false,
+      ms: 0,
+      output: plan.crashOrphans.join("\n"),
+    });
+  }
   const ms = performance.now() - start;
   const summary = summaryLine({ command: "check", plan, results, ms });
   return { ok: results.every((r) => r.ok), plan, results, ms, summary };

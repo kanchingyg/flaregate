@@ -187,7 +187,7 @@ describe.skipIf(!enabled)("e2e: fixture Worker repo", () => {
     const r = fg("init", "--no-install");
     expect(r.status).toBe(0);
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    expect(pkg.scripts.check).toBe("npm run -s flaregate -- check");
+    expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
     expect(existsSync(join(root, "biome.json"))).toBe(true);
     expect(existsSync(join(root, ".git/hooks/pre-push"))).toBe(false);
     expect(existsSync(join(root, ".claude/settings.json"))).toBe(true);
