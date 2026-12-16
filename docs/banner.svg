@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="flaregate">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1117"/>
+      <stop offset="1" stop-color="#1a1410"/>
+    </linearGradient>
+    <linearGradient id="fire" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbad41"/>
+      <stop offset="1" stop-color="#f6821f"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.5" r="0.7">
+      <stop offset="0" stop-color="#f6821f" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#f6821f" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="320" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="320" rx="20" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="1279" height="319" rx="19.5" fill="none" stroke="#30363d"/>
+  <g transform="translate(150 160)">
+    <rect x="-70" y="-90" width="26" height="180" rx="6" fill="#30363d"/>
+    <rect x="44" y="-90" width="26" height="180" rx="6" fill="#30363d"/>
+    <rect x="-44" y="-62" width="88" height="14" fill="#f6821f" opacity="0.9"/>
+    <rect x="-44" y="-16" width="88" height="14" fill="#f6821f" opacity="0.65"/>
+    <rect x="-44" y="30" width="88" height="14" fill="#f6821f" opacity="0.4"/>
+    <path d="M0 -112 C22 -86 30 -70 18 -50 C12 -62 6 -66 0 -66 C-8 -66 -14 -58 -10 -46 C-26 -60 -22 -86 0 -112Z" fill="url(#fire)"/>
+  </g>
+  <text x="270" y="170" font-family="ui-sans-serif,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="92" font-weight="800" fill="#f0f6fc" letter-spacing="-2">flaregate</text>
+  <text x="274" y="222" font-family="ui-sans-serif,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="30" fill="#9da7b3">A blast-radius test gate for Cloudflare Workers</text>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="22" fill="#f6821f">
+    <text x="274" y="268">check  ›  ship  ›  verify</text>
+  </g>
+</svg>
