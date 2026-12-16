@@ -67,7 +67,12 @@ export async function shipCommand(
     ...(plan.runner === "vitest" && !plan.projects
       ? [Promise.resolve(vitestListFailed())]
       : plan.projects
-        ? [vitestProjects(root, "all", plan.projects)]
+        ? [
+            ...(plan.allTests.bun.length
+              ? [bunTests(root, "all", plan.allTests.bun)]
+              : []),
+            vitestProjects(root, "all", plan.projects),
+          ]
         : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)]),
     wranglerDoctor(root),
     exportsShadow(root),

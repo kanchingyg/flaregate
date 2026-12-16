@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG } from "../src/config.ts";
-import { dryRunConfigs, findWranglerConfigs, wranglerConfigs } from "../src/plan.ts";
+import { dryRunConfigs, findWranglerConfigs, peelNodeTests, wranglerConfigs } from "../src/plan.ts";
 import { cleanup, commitAll, mkRepo, plan, TSCONFIG, write } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -307,6 +307,24 @@ describe("wrangler.toml projects", () => {
     expect(p.tests.worker).toContain("src/entry.test.ts");
     expect(p.tests.worker).toContain("src/db.worker.test.ts");
     expect(p.tests.worker).not.toContain("src/other.worker.test.ts");
+  });
+});
+
+describe("vitest + node:test peel", () => {
+  test("node:test files leave vitest projects and land in bun", () => {
+    const listed = new Map([
+      ["src/unit.test.ts", ""],
+      ["src/worker.test.ts", "unit"],
+    ]);
+    const modules = new Map([
+      ["src/unit.test.ts", { usesNodeTest: true }],
+      ["src/worker.test.ts", { usesNodeTest: false }],
+    ]);
+    const peeled = peelNodeTests(listed, modules);
+    expect(peeled.bun).toEqual(["src/unit.test.ts"]);
+    expect(peeled.worker).toEqual(["src/worker.test.ts"]);
+    expect(peeled.projects).toEqual({ "src/worker.test.ts": "unit" });
+    expect(peeled.projects["src/unit.test.ts"]).toBeUndefined();
   });
 });
 

@@ -48,6 +48,27 @@ export interface BuildPlanOpts {
 }
 
 export const BIOME_EXT = /\.(?:[cm]?[jt]sx?|json|jsonc|css|graphql|html|vue|svelte|astro)$/;
+
+/**
+ * Split a vitest `list` map: files that import `node:test` run under bun; the rest stay on
+ * vitest (and in `projects` so the CF plugin never sees them).
+ */
+export function peelNodeTests(
+  listed: Map<string, string>,
+  modules: Map<string, Pick<ModuleInfo, "usesNodeTest">>,
+): { bun: string[]; worker: string[]; projects: Record<string, string> } {
+  const bun: string[] = [];
+  const worker: string[] = [];
+  const projects: Record<string, string> = {};
+  for (const [f, project] of [...listed].sort(([a], [b]) => cmp(a, b))) {
+    if (modules.get(f)?.usesNodeTest) bun.push(f);
+    else {
+      worker.push(f);
+      projects[f] = project;
+    }
+  }
+  return { bun, worker, projects };
+}
 const STRIP_EXT = /\.(?:d\.ts|[cm]?[jt]sx?|json)$/;
 const stripExt = (p: string): string => p.replace(STRIP_EXT, "");
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -455,13 +476,17 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
   let projects: Record<string, string> | undefined;
   if (runner === "vitest") {
     // vitest's own config (projects, include/exclude) decides which files are tests and where
-    // they run; the graph only decides which of them are infected.
+    // they run; the graph only decides which of them are infected. Peel `node:test` suites
+    // into bun so they never ride the Cloudflare vitest plugin (nodewarden dogfood).
     const listed = vitestList(root);
     if (listed) {
-      projects = Object.fromEntries([...listed].sort(([a], [b]) => cmp(a, b)));
-      const all = Object.keys(projects);
-      allTests = { bun: [], worker: all };
-      tests = { bun: [], worker: mode === "full" ? all : all.filter((t) => infected.has(t)) };
+      const peeled = peelNodeTests(listed, graph.modules);
+      projects = peeled.projects;
+      allTests = { bun: peeled.bun, worker: peeled.worker };
+      tests = {
+        bun: mode === "full" ? peeled.bun : peeled.bun.filter((t) => infected.has(t)),
+        worker: mode === "full" ? peeled.worker : peeled.worker.filter((t) => infected.has(t)),
+      };
     } else {
       // Never fall back to `bun test` for a vitest repo: check/ship report the failed listing.
       tests = { bun: [], worker: [] };

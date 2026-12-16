@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseSync } from "oxc-parser";
 import type { FlaregateConfig } from "./config.ts";
 import { listFiles } from "./git.ts";
 import { lineOf } from "./graph.ts";
+import { loadOxcParser } from "./oxc.ts";
 import { globToRegExp, matchesAny, parseJsonc, type StepResult } from "./util.ts";
 
 /**
@@ -67,7 +67,7 @@ const colOf = (text: string, offset: number): number => offset - text.lastIndexO
 export function findUnboundPrepare(path: string, text: string): SecurityFinding[] {
   let program: unknown;
   try {
-    program = parseSync(path, text).program;
+    program = loadOxcParser().parseSync(path, text).program;
   } catch {
     return [];
   }
@@ -158,7 +158,7 @@ export function findWranglerSecrets(name: string, text: string): SecurityFinding
 export function findModuleMutableState(path: string, text: string): SecurityFinding[] {
   let program: unknown;
   try {
-    program = parseSync(path, text).program;
+    program = loadOxcParser().parseSync(path, text).program;
   } catch {
     return [];
   }
@@ -189,7 +189,7 @@ export function findModuleMutableState(path: string, text: string): SecurityFind
 export function findUserControlledFetch(path: string, text: string): SecurityFinding[] {
   let program: unknown;
   try {
-    program = parseSync(path, text).program;
+    program = loadOxcParser().parseSync(path, text).program;
   } catch {
     return [];
   }

@@ -11,7 +11,7 @@
   <a href="https://biomejs.dev"><img alt="Biome" src="https://img.shields.io/badge/lint-Biome-60a5fa?style=flat-square&logo=biome&logoColor=white"></a>
 </p>
 
-**One line:** `bunx github:kanchingyg/flaregate init` gives your Workers repo a test gate that, after every edit, runs lint, a typecheck and only the tests that edit can break.
+**One line:** `npx -y --package=github:kanchingyg/flaregate flaregate init` gives your Workers repo a test gate that, after every edit, runs lint, a typecheck and only the tests that edit can break.
 
 ```text
 flaregate check ✓ infected 66/258 tests (bun 66 · worker 0) · lint ✓ tsc ✓ bun ✓ worker – · ran 3 skipped 1 · 6.0s · base last-green 1943163
@@ -30,10 +30,10 @@ AI agents edit fast and run the whole suite slowly, or skip it. flaregate works 
 ## Quick start
 
 ```sh
-bunx github:kanchingyg/flaregate init
+npx -y --package=github:kanchingyg/flaregate flaregate init
 ```
 
-Then use three commands:
+Then use three commands (`bun run flaregate` after init):
 
 | Step | Command | Run it |
 | --- | --- | --- |
@@ -241,6 +241,8 @@ To tighten later, format the repo in one isolated commit (`biome check --write .
 ## Working on flaregate
 
 Rebuild with `bun run dist` and commit `dist/` together with the `src/` change. The script isn't named `build`, because a package manager would then try to build a git install.
+
+**Unsupported hosts.** Termux / Android proot (and any machine where `oxc-parser` native bindings fail to install) cannot develop or run the import graph. Use desktop Linux, macOS, or Windows with Node ≥22.19. There is no wasm fallback.
 
 ## License
 

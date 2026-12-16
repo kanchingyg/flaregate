@@ -1,9 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
-import { parseSync } from "oxc-parser";
-import { ResolverFactory } from "oxc-resolver";
 import type { FlaregateConfig } from "./config.ts";
 import { listFiles } from "./git.ts";
+import { loadOxcParser, loadOxcResolver } from "./oxc.ts";
 import { globToRegExp, matchesAny, toPosix } from "./util.ts";
 
 export interface ImportRef {
@@ -14,6 +13,8 @@ export interface ModuleInfo {
   imports: ImportRef[];
   usesCloudflareRuntime: boolean;
   usesWorkerEntry: boolean;
+  /** File imports `node:test` — keep off the Cloudflare vitest plugin path. */
+  usesNodeTest: boolean;
   /** Relative/alias specifiers that did not resolve (e.g. because the target was deleted). */
   unresolved: string[];
   /** True if the file has import/export syntax. */
@@ -35,13 +36,14 @@ export interface Graph {
 export interface ParseCtx {
   /** Real (symlink-resolved) absolute repo root. */
   root: string;
-  resolver: ResolverFactory;
+  resolver: { sync: (dir: string, spec: string) => { path?: string; error?: string } };
 }
 
 const EMPTY_INFO = (): ModuleInfo => ({
   imports: [],
   usesCloudflareRuntime: false,
   usesWorkerEntry: false,
+  usesNodeTest: false,
   unresolved: [],
   isModule: false,
   dynamicGlobs: [],
@@ -51,6 +53,7 @@ const EMPTY_INFO = (): ModuleInfo => ({
 export function makeParseCtx(root: string): ParseCtx {
   const real = realpathSync.native(root);
   const tsconfig = join(real, "tsconfig.json");
+  const { ResolverFactory } = loadOxcResolver();
   const resolver = new ResolverFactory({
     ...(existsSync(tsconfig)
       ? { tsconfig: { configFile: tsconfig, references: "auto" as const } }
@@ -117,9 +120,9 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
     importMap.add(target);
   };
 
-  let result: ReturnType<typeof parseSync>;
+  let result: ReturnType<ReturnType<typeof loadOxcParser>["parseSync"]>;
   try {
-    result = parseSync(file, text);
+    result = loadOxcParser().parseSync(file, text);
   } catch (e) {
     console.warn(`flaregate: failed to parse ${file}: ${e instanceof Error ? e.message : e}`);
     return info;
@@ -165,6 +168,7 @@ export function parseModule(ctx: ParseCtx, file: string, text: string): ModuleIn
 
   if (WORKER_ENTRY_RES.some((re) => re.test(text))) info.usesWorkerEntry = true;
   if (/['"]cloudflare:(?:test|workers)['"]/.test(text)) info.usesCloudflareRuntime = true;
+  if (/['"]node:test['"]/.test(text)) info.usesNodeTest = true;
 
   for (const target of importMap) {
     if (target !== file) info.imports.push({ target });

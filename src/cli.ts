@@ -1,13 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { checkCommand } from "./commands/check.ts";
-import { hookCommand } from "./commands/hook.ts";
-import { initCommand } from "./commands/init.ts";
-import { shipCommand } from "./commands/ship.ts";
-import { verifyCommand } from "./commands/verify.ts";
-import { loadConfig } from "./config.ts";
-import { headSha, repoRoot, writeLastGreen } from "./git.ts";
-import { buildPlan } from "./plan.ts";
+import { OXC_FAIL } from "./oxc.ts";
 import type { OutputMode } from "./report.ts";
 
 const HELP = `flaregate: blast-radius test gate for Cloudflare Workers repos
@@ -84,6 +77,18 @@ function version(): string {
   return "unknown";
 }
 
+/** Probe natives before loading graph-backed commands (static import would crash first). */
+async function ensureOxc(): Promise<boolean> {
+  try {
+    await import("oxc-parser");
+    await import("oxc-resolver");
+    return true;
+  } catch {
+    console.error(OXC_FAIL);
+    return false;
+  }
+}
+
 async function main(): Promise<number> {
   const { positional, flags, error } = parseArgs(process.argv.slice(2));
   if (error) {
@@ -101,6 +106,11 @@ async function main(): Promise<number> {
   }
   // Hooks must never break a Claude session: honour the kill switch before anything can fail.
   if (cmd === "hook" && process.env.FLAREGATE_DISABLE === "1") return 0;
+
+  const needsOxc = cmd === "check" || cmd === "ship" || cmd === "plan" || cmd === "hook";
+  if (needsOxc && !(await ensureOxc())) return 1;
+
+  const { headSha, repoRoot, writeLastGreen } = await import("./git.ts");
   let root: string;
   try {
     root = repoRoot(process.cwd());
@@ -117,16 +127,23 @@ async function main(): Promise<number> {
       : "compact";
   const baseOpt = base ? { base } : {};
   switch (cmd) {
-    case "init":
+    case "init": {
+      const { initCommand } = await import("./commands/init.ts");
       return initCommand(root, {
         install: !flags.has("no-install"),
         ...(str(flags.get("ref")) ? { ref: str(flags.get("ref")) as string } : {}),
       });
-    case "check":
+    }
+    case "check": {
+      const { checkCommand } = await import("./commands/check.ts");
       return checkCommand(root, { ...baseOpt, mode });
-    case "ship":
+    }
+    case "ship": {
+      const { shipCommand } = await import("./commands/ship.ts");
       return shipCommand(root, { ...baseOpt, mode });
+    }
     case "verify": {
+      const { verifyCommand } = await import("./commands/verify.ts");
       const repo = str(flags.get("repo"));
       const sha = rest[0];
       const timeout = Number(str(flags.get("timeout")) ?? 1200);
@@ -140,6 +157,8 @@ async function main(): Promise<number> {
       });
     }
     case "plan": {
+      const { loadConfig } = await import("./config.ts");
+      const { buildPlan } = await import("./plan.ts");
       console.log(
         JSON.stringify(buildPlan({ root, config: loadConfig(root), ...baseOpt }), null, 2),
       );
@@ -155,8 +174,10 @@ async function main(): Promise<number> {
       console.log(`last-green = ${sha.slice(0, 7)}`);
       return 0;
     }
-    case "hook":
+    case "hook": {
+      const { hookCommand } = await import("./commands/hook.ts");
       return hookCommand(root, rest[0]);
+    }
     default:
       console.error(`flaregate: unknown command "${cmd}"\n\n${HELP}`);
       return 1;
@@ -168,7 +189,12 @@ main().then(
     process.exitCode = code;
   },
   (e) => {
-    console.error(e instanceof Error ? e.message : e);
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/oxc-parser|oxc-resolver|Cannot find package ['"]oxc-/i.test(msg)) {
+      console.error(OXC_FAIL);
+    } else {
+      console.error(msg);
+    }
     process.exitCode = 1;
   },
 );

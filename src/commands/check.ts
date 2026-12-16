@@ -49,7 +49,12 @@ export async function runCheck(root: string, opts: { base?: string }): Promise<C
     ...(plan.runner === "vitest" && !plan.projects
       ? [Promise.resolve(vitestListFailed())]
       : plan.projects
-        ? [vitestProjects(root, plan.tests.worker, plan.projects)]
+        ? [
+            ...(plan.tests.bun.length
+              ? [bunTests(root, plan.tests.bun, plan.allTests.bun)]
+              : []),
+            vitestProjects(root, plan.tests.worker, plan.projects),
+          ]
         : [
             bunTests(root, plan.tests.bun, plan.allTests.bun),
             workerTests(root, plan.tests.worker),
