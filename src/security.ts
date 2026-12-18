@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { parseSync } from "oxc-parser";
 import type { FlaregateConfig } from "./config.ts";
 import { listFiles } from "./git.ts";
-import { lineOf } from "./graph.ts";
+import { buildGraph, closure, type Graph, lineOf } from "./graph.ts";
 import { globToRegExp, matchesAny, parseJsonc, type StepResult } from "./util.ts";
 
 /**
@@ -217,6 +217,57 @@ export function findUserControlledFetch(path: string, text: string): SecurityFin
   return out;
 }
 
+const NODE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["']node:[\w/]+["']/;
+
+/** `main` and `compatibility_flags` of one wrangler config (json/jsonc/toml). */
+function wranglerCompat(rel: string, text: string): { main?: string; flags: string[] } {
+  const at = (m: string): string => posix.normalize(posix.join(posix.dirname(rel), m));
+  if (rel.endsWith(".toml")) {
+    const main = /^\s*main\s*=\s*["']([^"']+)["']/m.exec(text)?.[1];
+    const raw = /^\s*compatibility_flags\s*=\s*\[([^\]]*)\]/m.exec(text)?.[1] ?? "";
+    return {
+      ...(main ? { main: at(main) } : {}),
+      flags: [...raw.matchAll(/["']([^"']+)["']/g)].map((m) => m[1] as string),
+    };
+  }
+  try {
+    const cfg = parseJsonc<{ main?: string; compatibility_flags?: string[] }>(text);
+    return { ...(cfg.main ? { main: at(cfg.main) } : {}), flags: cfg.compatibility_flags ?? [] };
+  } catch {
+    return { flags: [] };
+  }
+}
+
+/**
+ * The Workers Vitest plugin injects `nodejs_compat` during tests, so code that imports `node:*`
+ * passes tests and then fails on deploy when the wrangler config lacks the flag.
+ * Looks only at files reachable from the Worker's `main`.
+ */
+export function findMissingNodeCompat(
+  rel: string,
+  text: string,
+  graph: Graph,
+  read: (f: string) => string,
+): SecurityFinding[] {
+  const { main, flags } = wranglerCompat(rel, text);
+  if (!main || flags.some((f) => f === "nodejs_compat" || f === "nodejs_compat_v2")) return [];
+  for (const f of [...closure([main], graph.forward)].sort((a, b) => a.localeCompare(b))) {
+    if (!graph.files.has(f)) continue;
+    const src = read(f);
+    const m = NODE_IMPORT.exec(src);
+    if (!m) continue;
+    return [
+      {
+        message: `${f}:${lineOf(src, m.index)}:1 imports a node: module but ${rel} has no "nodejs_compat" compatibility flag`,
+        fix: `Add "compatibility_flags": ["nodejs_compat"] to ${rel}, or drop the node: import. Tests will not catch this: the Workers Vitest plugin injects the flag.`,
+        prove:
+          "`wrangler deploy --dry-run` and a Workers Builds run; the Vitest plugin alone passes either way.",
+      },
+    ];
+  }
+  return [];
+}
+
 const LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock"];
 const DEV_VARS = /(^|\/)\.dev\.vars(\.[^/]*)?$/;
 const DEV_VARS_SAFE = /\.(example|sample|template)$/;
@@ -263,6 +314,26 @@ export function runSecurityScan(
     const base = f.split("/").pop() ?? "";
     if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync(join(root, f))) continue;
     hard.push(...findWranglerSecrets(f, readFileSync(join(root, f), "utf8")));
+  }
+
+  // Soft: a node: import in a Worker whose config lacks nodejs_compat (built lazily: needs the graph).
+  let compatGraph: Graph | undefined;
+  for (const f of files) {
+    const base = f.split("/").pop() ?? "";
+    if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync(join(root, f))) continue;
+    const text = readFileSync(join(root, f), "utf8");
+    const { main, flags } = wranglerCompat(f, text);
+    if (!main || flags.some((x) => x === "nodejs_compat" || x === "nodejs_compat_v2")) continue;
+    compatGraph ??= buildGraph(root, config).graph;
+    soft.push(
+      ...findMissingNodeCompat(f, text, compatGraph, (p) => {
+        try {
+          return readFileSync(join(root, p), "utf8");
+        } catch {
+          return "";
+        }
+      }),
+    );
   }
 
   // Soft: AST heuristics (D1, isolate state, SSRF-ish fetch).

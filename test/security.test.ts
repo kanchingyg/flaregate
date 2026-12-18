@@ -182,3 +182,48 @@ describe("repo scan", () => {
     expect(step.output).toContain("D1 prepare()");
   });
 });
+
+describe("node: import without nodejs_compat", () => {
+  const worker = (flags: string): Record<string, string> => ({
+    "package.json": "{}\n",
+    "bun.lock": "",
+    "wrangler.jsonc": `{ "name": "w", "main": "src/index.ts"${flags} }\n`,
+    "src/index.ts":
+      'import { helper } from "./util";\nexport default { fetch: () => new Response(helper()) };\n',
+    "src/util.ts":
+      'import { Buffer } from "node:buffer";\nexport const helper = () => Buffer.from("x").toString();\n',
+  });
+
+  test("warns (soft) when the flag is missing and main reaches a node: import", () => {
+    const { soft, hard } = runSecurityScan(mkRepo(worker("")), DEFAULT_CONFIG);
+    expect(hard).toHaveLength(0);
+    const f = soft.find((s) => s.message.includes("nodejs_compat"));
+    expect(f?.message).toContain("src/util.ts:1:1");
+    expect(f?.fix).toContain("compatibility_flags");
+  });
+
+  test("silent with nodejs_compat or nodejs_compat_v2", () => {
+    for (const flag of ["nodejs_compat", "nodejs_compat_v2"]) {
+      const root = mkRepo(worker(`, "compatibility_flags": ["${flag}"]`));
+      expect(
+        runSecurityScan(root, DEFAULT_CONFIG).soft.some((s) => s.message.includes("nodejs_compat")),
+      ).toBe(false);
+    }
+  });
+
+  test("a node: import outside the Worker's import graph is not flagged (tooling code)", () => {
+    const files = worker("");
+    files["src/util.ts"] = "export const helper = () => 'x';\n";
+    files["scripts/tool.ts"] = 'import { readFileSync } from "node:fs";\nreadFileSync("x");\n';
+    const { soft } = runSecurityScan(mkRepo(files), DEFAULT_CONFIG);
+    expect(soft.some((s) => s.message.includes("nodejs_compat"))).toBe(false);
+  });
+
+  test("toml configs work too", () => {
+    const files = worker("");
+    delete files["wrangler.jsonc"];
+    files["wrangler.toml"] = 'name = "w"\nmain = "src/index.ts"\n';
+    const { soft } = runSecurityScan(mkRepo(files), DEFAULT_CONFIG);
+    expect(soft.some((s) => s.message.includes("wrangler.toml has no"))).toBe(true);
+  });
+});

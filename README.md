@@ -125,14 +125,15 @@ Step marks: `✓` pass · `✗` fail · `!` warning (passed, findings shown) · 
 
 Runs in `ship`. Static and deterministic: no CVE tables, no network. Each finding comes with a `→ fix:` sketch and a `→ prove:` hint using `@cloudflare/vitest-plugin` and Miniflare (`remoteBindings: false`, synthetic `miniflare.bindings`).
 
-| Severity      | Finding                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------- |
-| 🔴 **Blocks** | `.dev.vars*` tracked by git (`.example`, `.sample`, `.template` are fine).                              |
-| 🔴 **Blocks** | Secret-looking keys in wrangler `vars` (use `wrangler secret put`).                                     |
-| 🔴 **Blocks** | No committed lockfile.                                                                                  |
-| 🟡 Warns      | D1 `prepare()` whose SQL is built by `${…}` or `+` instead of `?` + `.bind()`.                          |
-| 🟡 Warns      | Module-level mutable `let`/`var` with session, user or request-like names (Worker isolates are reused). |
-| 🟡 Warns      | `fetch()` whose URL looks request-derived (`request.url`, searchParams, …): SSRF risk.                  |
+| Severity      | Finding                                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 🔴 **Blocks** | `.dev.vars*` tracked by git (`.example`, `.sample`, `.template` are fine).                                                                       |
+| 🔴 **Blocks** | Secret-looking keys in wrangler `vars` (use `wrangler secret put`).                                                                              |
+| 🔴 **Blocks** | No committed lockfile.                                                                                                                           |
+| 🟡 Warns      | D1 `prepare()` whose SQL is built by `${…}` or `+` instead of `?` + `.bind()`.                                                                   |
+| 🟡 Warns      | Module-level mutable `let`/`var` with session, user or request-like names (Worker isolates are reused).                                          |
+| 🟡 Warns      | `fetch()` whose URL looks request-derived (`request.url`, searchParams, …): SSRF risk.                                                           |
+| 🟡 Warns      | A `node:` import reachable from a Worker's `main` while its wrangler config has no `nodejs_compat` flag (the Vitest plugin hides this in tests). |
 
 Default is `"security": "error"`. Set `"warn"` to never block, or `false` to turn the scan off.
 

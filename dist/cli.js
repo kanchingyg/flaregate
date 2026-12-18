@@ -2335,7 +2335,7 @@ function appendDevlog(root, plan, results) {
 
 // src/security.ts
 import { existsSync as existsSync10, readFileSync as readFileSync11 } from "node:fs";
-import { join as join12 } from "node:path";
+import { join as join12, posix as posix6 } from "node:path";
 import { parseSync as parseSync2 } from "oxc-parser";
 var PROVE_VITEST = "Prove with @cloudflare/vitest-plugin: cloudflareTest({ wrangler: { configPath: './wrangler.jsonc' }, remoteBindings: false, miniflare: { bindings: { /* synthetic */ } } }) and exports.default.fetch / env + createExecutionContext; keep D1 parameterized.";
 var isConstName = (n) => n.type === "Identifier" && /^[A-Z][A-Z0-9_]*$/.test(String(n.name));
@@ -2515,6 +2515,45 @@ function findUserControlledFetch(path, text) {
   });
   return out;
 }
+var NODE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["']node:[\w/]+["']/;
+function wranglerCompat(rel, text) {
+  const at = (m) => posix6.normalize(posix6.join(posix6.dirname(rel), m));
+  if (rel.endsWith(".toml")) {
+    const main = /^\s*main\s*=\s*["']([^"']+)["']/m.exec(text)?.[1];
+    const raw = /^\s*compatibility_flags\s*=\s*\[([^\]]*)\]/m.exec(text)?.[1] ?? "";
+    return {
+      ...main ? { main: at(main) } : {},
+      flags: [...raw.matchAll(/["']([^"']+)["']/g)].map((m) => m[1])
+    };
+  }
+  try {
+    const cfg = parseJsonc(text);
+    return { ...cfg.main ? { main: at(cfg.main) } : {}, flags: cfg.compatibility_flags ?? [] };
+  } catch {
+    return { flags: [] };
+  }
+}
+function findMissingNodeCompat(rel, text, graph, read) {
+  const { main, flags } = wranglerCompat(rel, text);
+  if (!main || flags.some((f) => f === "nodejs_compat" || f === "nodejs_compat_v2"))
+    return [];
+  for (const f of [...closure([main], graph.forward)].sort((a, b) => a.localeCompare(b))) {
+    if (!graph.files.has(f))
+      continue;
+    const src = read(f);
+    const m = NODE_IMPORT.exec(src);
+    if (!m)
+      continue;
+    return [
+      {
+        message: `${f}:${lineOf(src, m.index)}:1 imports a node: module but ${rel} has no "nodejs_compat" compatibility flag`,
+        fix: `Add "compatibility_flags": ["nodejs_compat"] to ${rel}, or drop the node: import. Tests will not catch this: the Workers Vitest plugin injects the flag.`,
+        prove: "`wrangler deploy --dry-run` and a Workers Builds run; the Vitest plugin alone passes either way."
+      }
+    ];
+  }
+  return [];
+}
 var LOCKFILES = ["package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock"];
 var DEV_VARS = /(^|\/)\.dev\.vars(\.[^/]*)?$/;
 var DEV_VARS_SAFE = /\.(example|sample|template)$/;
@@ -2548,6 +2587,24 @@ function runSecurityScan(root, config, tracked) {
     if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync10(join12(root, f)))
       continue;
     hard.push(...findWranglerSecrets(f, readFileSync11(join12(root, f), "utf8")));
+  }
+  let compatGraph;
+  for (const f of files) {
+    const base = f.split("/").pop() ?? "";
+    if (!/^wrangler\.(jsonc?|toml)$/.test(base) || !existsSync10(join12(root, f)))
+      continue;
+    const text = readFileSync11(join12(root, f), "utf8");
+    const { main, flags } = wranglerCompat(f, text);
+    if (!main || flags.some((x) => x === "nodejs_compat" || x === "nodejs_compat_v2"))
+      continue;
+    compatGraph ??= buildGraph(root, config).graph;
+    soft.push(...findMissingNodeCompat(f, text, compatGraph, (p) => {
+      try {
+        return readFileSync11(join12(root, p), "utf8");
+      } catch {
+        return "";
+      }
+    }));
   }
   const src = config.sources.map(globToRegExp);
   const tests = config.tests.map(globToRegExp);
