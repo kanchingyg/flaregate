@@ -221,7 +221,7 @@ Optional `flaregate.config.json`, or a `"flaregate"` key in `package.json`. Keys
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `WRANGLER_SEND_METRICS` | Defaults to `false` for every step flaregate runs; set it yourself to override.                                                  |
 | `WORKERS_CI=1`          | Set by Workers Builds. `ship` **refuses** to run, because flaregate is never part of the deploy. Use local `ship` plus `verify`. |
-| `FLAREGATE_REPO`        | Default repo for `verify`.                                                                                                       |
+| `FLAREGATE_REPO`        | Default repo for `verify`. Unset: read from the `origin` remote (github.com only), then `gh repo view`.                          |
 | `FLAREGATE_DISABLE=1`   | Kill switch: every hook exits 0 immediately.                                                                                     |
 
 **Hook behavior.** `hook stop` (Claude) fails open on internal or missing-tool errors and blocks with JSON `{decision, reason}` and exit 0, at most 3 times. `hook check` (Cursor, OpenCode, shell) exits 0 or 1 and fails closed on internal errors.

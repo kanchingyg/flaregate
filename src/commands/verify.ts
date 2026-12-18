@@ -28,6 +28,15 @@ const ghCli: GhFn = (args, cwd) => {
   };
 };
 
+/** `owner/name` from a github.com remote (https, ssh or scp-style); null for any other host. */
+export function repoFromRemote(url: string): string | null {
+  const m =
+    /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/\s]+@)github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(
+      url.trim(),
+    );
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
 export async function verifyCommand(
   root: string,
   opts: {
@@ -53,6 +62,11 @@ export async function verifyCommand(
     return 3;
   }
   let repo = opts.repo ?? process.env.FLAREGATE_REPO;
+  // Local git first: no network, and `gh repo view` needs GraphQL, which some sandboxes block.
+  if (!repo) {
+    const remote = trySh("git", ["remote", "get-url", "origin"], root);
+    repo = (remote && repoFromRemote(remote)) || undefined;
+  }
   if (!repo) {
     const r = gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], root);
     if (!r.ok || !r.out.trim()) {

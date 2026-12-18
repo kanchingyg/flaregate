@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { type GhFn, verifyCommand } from "../src/commands/verify.ts";
+import { type GhFn, repoFromRemote, verifyCommand } from "../src/commands/verify.ts";
 import { cleanup, mkRepo } from "./helpers.ts";
 
 afterAll(cleanup);
@@ -79,5 +79,49 @@ describe("verify", () => {
     const gh = fakeGh([{ ok: false, out: "gh: HTTP 404 Not Found" }]);
     expect(await verifyCommand(root, { ...base, gh })).toBe(3);
     expect(errs.join("\n")).toContain("HTTP 404");
+  });
+});
+
+describe("repoFromRemote", () => {
+  test("github.com remotes in every common shape", () => {
+    for (const u of [
+      "https://github.com/o/r",
+      "https://github.com/o/r.git",
+      "https://tok@github.com/o/r.git/",
+      "git@github.com:o/r.git",
+      "ssh://git@github.com/o/r.git",
+    ]) {
+      expect(repoFromRemote(u)).toBe("o/r");
+    }
+    expect(repoFromRemote("https://github.com/o/my.repo-x.git")).toBe("o/my.repo-x");
+  });
+
+  test("other hosts and junk are not guessed", () => {
+    for (const u of ["https://gitlab.com/o/r", "/local/path", "", "https://github.com/o"]) {
+      expect(repoFromRemote(u)).toBeNull();
+    }
+  });
+});
+
+describe("verify repo discovery", () => {
+  test("uses origin when no --repo is given, without calling gh repo view", async () => {
+    const root = mkRepo({ "a.txt": "x" });
+    Bun.spawnSync(["git", "remote", "add", "origin", "https://github.com/acme/widgets.git"], {
+      cwd: root,
+    });
+    const calls: string[][] = [];
+    const gh = fakeGh(
+      [{ ok: true, out: checks({ status: "completed", conclusion: "success" }) }],
+      calls,
+    );
+    const saved = process.env.FLAREGATE_REPO;
+    delete process.env.FLAREGATE_REPO;
+    try {
+      expect(await verifyCommand(root, { interval: 5, mode: "compact", gh })).toBe(0);
+    } finally {
+      if (saved !== undefined) process.env.FLAREGATE_REPO = saved;
+    }
+    expect(calls.some((c) => c[0] === "repo")).toBe(false);
+    expect(calls.some((c) => c[1]?.startsWith("repos/acme/widgets/commits/"))).toBe(true);
   });
 });

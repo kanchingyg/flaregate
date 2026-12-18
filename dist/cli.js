@@ -2664,6 +2664,10 @@ var ghCli = (args, cwd) => {
     missing: false
   };
 };
+function repoFromRemote(url) {
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/\s]+@)github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
 async function verifyCommand(root, opts) {
   const gh = opts.gh ?? ghCli;
   const probe = gh(["--version"], root);
@@ -2672,6 +2676,10 @@ async function verifyCommand(root, opts) {
     return 3;
   }
   let repo = opts.repo ?? process.env.FLAREGATE_REPO;
+  if (!repo) {
+    const remote = trySh("git", ["remote", "get-url", "origin"], root);
+    repo = remote && repoFromRemote(remote) || undefined;
+  }
   if (!repo) {
     const r = gh(["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], root);
     if (!r.ok || !r.out.trim()) {
