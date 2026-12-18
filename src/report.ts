@@ -114,7 +114,7 @@ export function summaryLine(opts: {
   const ran = results.filter((r) => !r.skipped).length;
   const steps = results.map((r) => `${r.name} ${mark(r)}`).join(" ");
   return (
-    `flaregate ${command} ${ok ? "✓" : "✗"} ${label} ${bun + worker}/${total} tests ` +
+    `flaregate ${command} ${ok ? "✓" : "✗"} ${label} ${bun + worker}/${total} test files ` +
     `(bun ${bun} · worker ${worker}) · ${steps} · ran ${ran} skipped ${results.length - ran} · ` +
     `${fmtMs(ms)} · base ${plan.baseline.source} ${plan.baseline.sha.slice(0, 7)}`
   );

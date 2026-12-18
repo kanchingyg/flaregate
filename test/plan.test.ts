@@ -48,7 +48,7 @@ describe("cone", () => {
     expect(infected.workspaces?.includeRoot).toBe(true);
     expect(infected.workspaces?.affected).not.toContain("packages/b");
 
-    write(root, "tsconfig.json", JSON.stringify({ ...JSON.parse(TSCONFIG), files: [] }) + "\n");
+    write(root, "tsconfig.json", `${JSON.stringify({ ...JSON.parse(TSCONFIG), files: [] })}\n`);
     const full = plan(root);
     expect(full.mode).toBe("full");
     expect(full.workspaces?.affected).toEqual(full.workspaces?.all);

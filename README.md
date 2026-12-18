@@ -14,7 +14,7 @@
 **One line:** `bunx github:kanchingyg/flaregate init` gives your Workers repo a test gate that, after every edit, runs lint, a typecheck and only the tests that edit can break.
 
 ```text
-flaregate check ✓ infected 66/258 tests (bun 66 · worker 0) · lint ✓ tsc ✓ bun ✓ worker – · ran 3 skipped 1 · 6.0s · base last-green 1943163
+flaregate check ✓ infected 66/258 test files (bun 66 · worker 0) · lint ✓ tsc ✓ bun ✓ worker – · ran 3 skipped 1 · 6.0s · base last-green 1943163
 ```
 
 ## Why
@@ -35,11 +35,11 @@ bunx github:kanchingyg/flaregate init
 
 Then use three commands:
 
-| Step | Command | Run it |
-| --- | --- | --- |
-| 1 | `bun run check` | after every edit |
-| 2 | `bun run ship` | before reporting done or pushing |
-| 3 | `bun run verify` | after pushing |
+| Step | Command          | Run it                           |
+| ---- | ---------------- | -------------------------------- |
+| 1    | `bun run check`  | after every edit                 |
+| 2    | `bun run ship`   | before reporting done or pushing |
+| 3    | `bun run verify` | after pushing                    |
 
 Agents use `bun` / `bunx` only and never invent their own `tsc` in the edit loop.
 
@@ -50,18 +50,19 @@ Agents use `bun` / `bunx` only and never invent their own `tsc` in the edit loop
 
 <br>
 
-| Item | Details |
-| --- | --- |
-| Scripts | `flaregate`, `check`, `ship`, `verify` |
-| devDependencies | `typescript`, `@biomejs/biome`, `wrangler`, `vitest`, `@cloudflare/vitest-plugin` |
-| `biome.json` | Ignores the generated `worker-configuration.d.ts`. Baselined on an existing repo ([details](#adopting-on-an-existing-repo)). |
-| `vitest.config.ts` | Only once the repo has Worker tests. No `include` filter; flaregate passes the files. |
-| Claude Code stop hook | Runs `check` when the agent stops. |
-| `AGENTS.md` block | Between `<!-- flaregate:begin -->` and `<!-- flaregate:end -->`, replaced in place on every run. It's the only copy of the rules, so if you use `CLAUDE.md`, have it `@AGENTS.md`. |
+| Item                  | Details                                                                                                                                                                            |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scripts               | `flaregate`, `check`, `ship`, `verify`                                                                                                                                             |
+| devDependencies       | `typescript`, `@biomejs/biome`, `wrangler`, `vitest`, `@cloudflare/vitest-plugin`                                                                                                  |
+| `biome.json`          | Ignores the generated `worker-configuration.d.ts`. Baselined on an existing repo ([details](#adopting-on-an-existing-repo)).                                                       |
+| `vitest.config.ts`    | Only once the repo has Worker tests. No `include` filter; flaregate passes the files.                                                                                              |
+| Claude Code stop hook | Runs `check` when the agent stops.                                                                                                                                                 |
+| `AGENTS.md` block     | Between `<!-- flaregate:begin -->` and `<!-- flaregate:end -->`, replaced in place on every run. It's the only copy of the rules, so if you use `CLAUDE.md`, have it `@AGENTS.md`. |
 
 **Package manager.** From `packageManager` in `package.json`, else the lockfile: `bun.lock` / `bun.lockb` → `bun add -d`, `pnpm-lock.yaml` → `pnpm add -D`, `yarn.lock` → `yarn add -D`, otherwise `npm install -D`.
 
 **What it never does.**
+
 - No GitHub Actions workflow: `ship` is local only, and remote truth is Workers Builds (already GitHub-integrated) via `verify`.
 - No `pre-push` hook.
 - No scanning or migrating sibling repos. It's opt-in per repo.
@@ -102,21 +103,21 @@ Every tracked `wrangler.{jsonc,json,toml}` is a Worker. Set `wranglerConfigs` to
 
 ## Commands
 
-| Command | When | What it does |
-| --- | --- | --- |
-| `flaregate check [--base <ref>]` | After every edit (`bun run check`) | Biome (`--write`) on changed files, `tsc --noEmit` on affected workspaces (or the root project) with an incremental cache under `.cache/flaregate/tsc/`, infected Bun tests, infected Worker tests. One summary line; exit 1 on failure. |
-| `flaregate ship` | Before reporting done or pushing (`bun run ship`) | Local only. Lint and `tsc` on the infected blast radius (full-repo `biome ci` and every workspace when mode is `full`), **all** tests, optional `wrangler-doctor` / `exports-shadow`, the [security scan](#security-scan), then `wrangler deploy --dry-run`. On a pass it appends to `.cache/flaregate/devlog.md`, records last-green if the tree is clean, and clears until-green crash pins. |
-| `flaregate verify [sha]` | After pushing | Polls the Workers Builds check run for `HEAD` (or `[sha]`) through `gh` until it passes (0), fails (1) or times out (2). Exits 2 early if no check run appears within `--grace <sec>` (default 120), and 3 on repeated `gh` errors. Also `--repo`, `--timeout <sec>` (default 1200). |
+| Command                          | When                                              | What it does                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `flaregate check [--base <ref>]` | After every edit (`bun run check`)                | Biome (`--write`) on changed files, `tsc --noEmit` on affected workspaces (or the root project) with an incremental cache under `.cache/flaregate/tsc/`, infected Bun tests, infected Worker tests. One summary line; exit 1 on failure.                                                                                                                                                       |
+| `flaregate ship`                 | Before reporting done or pushing (`bun run ship`) | Local only. Lint and `tsc` on the infected blast radius (full-repo `biome ci` and every workspace when mode is `full`), **all** tests, optional `wrangler-doctor` / `exports-shadow`, the [security scan](#security-scan), then `wrangler deploy --dry-run`. On a pass it appends to `.cache/flaregate/devlog.md`, records last-green if the tree is clean, and clears until-green crash pins. |
+| `flaregate verify [sha]`         | After pushing                                     | Polls the Workers Builds check run for `HEAD` (or `[sha]`) through `gh` until it passes (0), fails (1) or times out (2). Exits 2 early if no check run appears within `--grace <sec>` (default 120), and 3 on repeated `gh` errors. Also `--repo`, `--timeout <sec>` (default 1200).                                                                                                           |
 
 Also: `flaregate plan`, `flaregate mark-green`, `flaregate hook stop` (Claude), and `flaregate hook check` (Cursor, OpenCode, shell and OpenRouter agents; exits 0 or 1).
 
 ## Output
 
-| Mode | On pass | On fail |
-| --- | --- | --- |
-| default | One line: status, infected/total tests, per-step marks, ran/skipped, time. | Only the failing steps. ANSI, banners and passing lines are stripped, duplicates collapse to `(xN)`, exact `file:line:col` and failing test names stay. Capped at 40 lines (`... (+N lines, re-run with --verbose)`). |
-| `--json` | `{ command, ok, mode, ms, tests, steps: [{ name, ok, skipped, ms, errors[], fixes[] }] }` | Same shape. `errors[]` holds diagnostics; `fixes[]` holds agent-facing patch sketches (security). |
-| `-v`, `--verbose` | Full raw tool output. | Full raw tool output. |
+| Mode              | On pass                                                                                   | On fail                                                                                                                                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| default           | One line: status, infected/total tests, per-step marks, ran/skipped, time.                | Only the failing steps. ANSI, banners and passing lines are stripped, duplicates collapse to `(xN)`, exact `file:line:col` and failing test names stay. Capped at 40 lines (`... (+N lines, re-run with --verbose)`). |
+| `--json`          | `{ command, ok, mode, ms, tests, steps: [{ name, ok, skipped, ms, errors[], fixes[] }] }` | Same shape. `errors[]` holds diagnostics; `fixes[]` holds agent-facing patch sketches (security).                                                                                                                     |
+| `-v`, `--verbose` | Full raw tool output.                                                                     | Full raw tool output.                                                                                                                                                                                                 |
 
 Step marks: `✓` pass · `✗` fail · `!` warning (passed, findings shown) · `–` skipped.
 
@@ -124,14 +125,14 @@ Step marks: `✓` pass · `✗` fail · `!` warning (passed, findings shown) · 
 
 Runs in `ship`. Static and deterministic: no CVE tables, no network. Each finding comes with a `→ fix:` sketch and a `→ prove:` hint using `@cloudflare/vitest-plugin` and Miniflare (`remoteBindings: false`, synthetic `miniflare.bindings`).
 
-| Severity | Finding |
-| --- | --- |
-| 🔴 **Blocks** | `.dev.vars*` tracked by git (`.example`, `.sample`, `.template` are fine). |
-| 🔴 **Blocks** | Secret-looking keys in wrangler `vars` (use `wrangler secret put`). |
-| 🔴 **Blocks** | No committed lockfile. |
-| 🟡 Warns | D1 `prepare()` whose SQL is built by `${…}` or `+` instead of `?` + `.bind()`. |
-| 🟡 Warns | Module-level mutable `let`/`var` with session, user or request-like names (Worker isolates are reused). |
-| 🟡 Warns | `fetch()` whose URL looks request-derived (`request.url`, searchParams, …): SSRF risk. |
+| Severity      | Finding                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------- |
+| 🔴 **Blocks** | `.dev.vars*` tracked by git (`.example`, `.sample`, `.template` are fine).                              |
+| 🔴 **Blocks** | Secret-looking keys in wrangler `vars` (use `wrangler secret put`).                                     |
+| 🔴 **Blocks** | No committed lockfile.                                                                                  |
+| 🟡 Warns      | D1 `prepare()` whose SQL is built by `${…}` or `+` instead of `?` + `.bind()`.                          |
+| 🟡 Warns      | Module-level mutable `let`/`var` with session, user or request-like names (Worker isolates are reused). |
+| 🟡 Warns      | `fetch()` whose URL looks request-derived (`request.url`, searchParams, …): SSRF risk.                  |
 
 Default is `"security": "error"`. Set `"warn"` to never block, or `false` to turn the scan off.
 
@@ -139,25 +140,25 @@ Default is `"security": "error"`. Set `"warn"` to never block, or `false` to tur
 
 `.cfreplay.json` captures and `*.{cfreplay,flaredump}.worker.test.ts` regressions seed the infected cone. Configure under `crashRules` in `flaregate.config.json`:
 
-| Knob | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `true` | Master switch. |
-| `globs` | `**/*.cfreplay.json` | Captures to discover. |
-| `regressionGlobs` | `**/*.{cfreplay,flaredump}.worker.{test,spec}.*` | Always-seeded regressions. |
-| `pin` | `"until-green"` | `always`, `until-green` or `off`. |
-| `maxAffectedFiles` | `40` | Stack size before `oversize`. |
-| `oversize` | `"full-worker"` | `full-worker`, `full-sweep` or `cap`. |
-| `failOnOrphan` | `"warn"` | Capture without a matching regression: `warn`, `error` or `ignore`. |
+| Knob               | Default                                          | Meaning                                                             |
+| ------------------ | ------------------------------------------------ | ------------------------------------------------------------------- |
+| `enabled`          | `true`                                           | Master switch.                                                      |
+| `globs`            | `**/*.cfreplay.json`                             | Captures to discover.                                               |
+| `regressionGlobs`  | `**/*.{cfreplay,flaredump}.worker.{test,spec}.*` | Always-seeded regressions.                                          |
+| `pin`              | `"until-green"`                                  | `always`, `until-green` or `off`.                                   |
+| `maxAffectedFiles` | `40`                                             | Stack size before `oversize`.                                       |
+| `oversize`         | `"full-worker"`                                  | `full-worker`, `full-sweep` or `cap`.                               |
+| `failOnOrphan`     | `"warn"`                                         | Capture without a matching regression: `warn`, `error` or `ignore`. |
 
 Pins live in `.cache/flaregate/crash-pins.json` and clear on a clean, successful `ship`.
 
 ## Runtime split
 
-| What | Runs under | Command |
-| --- | --- | --- |
-| Pure logic tests | Bun | `bun test <files>` |
-| Worker tests: `*.worker.test.ts`, or anything importing `cloudflare:workers` / `cloudflare:test`, directly or transitively | Node | `node <vitest> run <files>` with `@cloudflare/vitest-plugin` |
-| Biome, `tsc` (TypeScript 7, native), wrangler | Node | Always `node <resolved bin>`, never `bunx` |
+| What                                                                                                                       | Runs under | Command                                                      |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------ |
+| Pure logic tests                                                                                                           | Bun        | `bun test <files>`                                           |
+| Worker tests: `*.worker.test.ts`, or anything importing `cloudflare:workers` / `cloudflare:test`, directly or transitively | Node       | `node <vitest> run <files>` with `@cloudflare/vitest-plugin` |
+| Biome, `tsc` (TypeScript 7, native), wrangler                                                                              | Node       | Always `node <resolved bin>`, never `bunx`                   |
 
 flaregate itself is built with `bun build --target node` and runs under Node or Bun. Miniflare under Bun fails with `ECONNRESET`, which is why Worker tooling always starts with `node`.
 
@@ -198,30 +199,36 @@ The plan is written to `.cache/affected/plan.json`.
 
 Optional `flaregate.config.json`, or a `"flaregate"` key in `package.json`. Keys merge over the defaults.
 
-| Key | Default |
-| --- | --- |
-| `sources` | `["**/*.{ts,tsx,mts,cts,js,mjs,jsx}"]` |
-| `tests` | `["**/*.{test,spec}.{ts,tsx,mts,js,mjs}"]` |
-| `workerTests` | `["**/*.worker.{test,spec}.{ts,tsx,mts,js,mjs}"]` |
-| `fullSweep` | wrangler config, `worker-configuration.d.ts`, `tsconfig*.json`, `package.json`, lockfiles, `.dev.vars*`, `vitest.config.*`, `bunfig.toml` |
-| `migrations` | `["migrations/**/*.sql", "**/migrations/**/*.sql"]` |
-| `fullSweepThreshold` | `200` |
-| `security` | `"error"` (hard findings block, heuristics warn; `"warn"` never blocks; `false` disables) |
-| `crashRules` | See [Crash ruleset](#crash-ruleset-flaredump) |
-| `wranglerConfigs` | Every tracked `wrangler.{jsonc,json,toml}` |
-| `dryRun` | Every Worker with built assets (a list selects; `false` disables) |
+| Key                  | Default                                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `sources`            | `["**/*.{ts,tsx,mts,cts,js,mjs,jsx}"]`                                                                                                    |
+| `tests`              | `["**/*.{test,spec}.{ts,tsx,mts,js,mjs}"]`                                                                                                |
+| `workerTests`        | `["**/*.worker.{test,spec}.{ts,tsx,mts,js,mjs}"]`                                                                                         |
+| `fullSweep`          | wrangler config, `worker-configuration.d.ts`, `tsconfig*.json`, `package.json`, lockfiles, `.dev.vars*`, `vitest.config.*`, `bunfig.toml` |
+| `migrations`         | `["migrations/**/*.sql", "**/migrations/**/*.sql"]`                                                                                       |
+| `fullSweepThreshold` | `200`                                                                                                                                     |
+| `security`           | `"error"` (hard findings block, heuristics warn; `"warn"` never blocks; `false` disables)                                                 |
+| `shuffle`            | `false` (`true`: `ship` runs Bun tests with `--randomize`, seed printed on failure)                                                       |
+| `crashRules`         | See [Crash ruleset](#crash-ruleset-flaredump)                                                                                             |
+| `wranglerConfigs`    | Every tracked `wrangler.{jsonc,json,toml}`                                                                                                |
+| `dryRun`             | Every Worker with built assets (a list selects; `false` disables)                                                                         |
 
 `fullSweep`, `migrations` and `workerTests` add to the defaults. `sources` and `tests` replace them.
 
 ## Environment
 
-| Variable | Effect |
-| --- | --- |
-| `WORKERS_CI=1` | Set by Workers Builds. `ship` **refuses** to run, because flaregate is never part of the deploy. Use local `ship` plus `verify`. |
-| `FLAREGATE_REPO` | Default repo for `verify`. |
-| `FLAREGATE_DISABLE=1` | Kill switch: every hook exits 0 immediately. |
+| Variable                | Effect                                                                                                                           |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `WRANGLER_SEND_METRICS` | Defaults to `false` for every step flaregate runs; set it yourself to override.                                                  |
+| `WORKERS_CI=1`          | Set by Workers Builds. `ship` **refuses** to run, because flaregate is never part of the deploy. Use local `ship` plus `verify`. |
+| `FLAREGATE_REPO`        | Default repo for `verify`.                                                                                                       |
+| `FLAREGATE_DISABLE=1`   | Kill switch: every hook exits 0 immediately.                                                                                     |
 
 **Hook behavior.** `hook stop` (Claude) fails open on internal or missing-tool errors and blocks with JSON `{decision, reason}` and exit 0, at most 3 times. `hook check` (Cursor, OpenCode, shell) exits 0 or 1 and fails closed on internal errors.
+
+## Limits
+
+A green `ship` does not prove a green deploy. What flaregate cannot check, and the Cloudflare limits that apply, are in [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Adopting on an existing repo
 

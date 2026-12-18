@@ -68,7 +68,10 @@ export async function shipCommand(
       ? [Promise.resolve(vitestListFailed())]
       : plan.projects
         ? [vitestProjects(root, "all", plan.projects)]
-        : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)]),
+        : [
+            bunTests(root, "all", plan.allTests.bun, { shuffle: config.shuffle === true }),
+            workerTests(root, plan.allTests.worker),
+          ]),
     wranglerDoctor(root),
     exportsShadow(root),
   ]);

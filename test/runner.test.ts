@@ -59,4 +59,18 @@ describe("missing tools are flagged, not confused with test failures", () => {
     const r = await bunTests(root, "all", names);
     expect(r.ok).toBe(true);
   });
+
+  test("shuffle runs bun with --randomize and prints the seed to reproduce", async () => {
+    const root = mkRepo({ "package.json": "{}\n" });
+    write(
+      root,
+      "a.test.ts",
+      'import { expect, test } from "bun:test";\ntest("ok", () => expect(1).toBe(1));\n',
+    );
+    const plain = await bunTests(root, "all", ["a.test.ts"]);
+    expect(plain.output).not.toContain("--seed=");
+    const shuffled = await bunTests(root, "all", ["a.test.ts"], { shuffle: true });
+    expect(shuffled.ok).toBe(true);
+    expect(shuffled.output).toMatch(/--seed=\d+/);
+  });
 });

@@ -47,7 +47,15 @@ export function run(
     let output = "";
     const child = spawn(cmd, args, {
       ...opts,
-      env: { ...process.env, FORCE_COLOR: "0", ...opts.env },
+      // NO_COLOR: biome and bun ignore FORCE_COLOR=0 and print ANSI into captured output.
+      // WRANGLER_SEND_METRICS: a gate must not phone home; an explicit value from the caller wins.
+      env: {
+        ...process.env,
+        FORCE_COLOR: "0",
+        NO_COLOR: "1",
+        WRANGLER_SEND_METRICS: process.env.WRANGLER_SEND_METRICS ?? "false",
+        ...opts.env,
+      },
     });
     child.stdout?.on("data", (d) => {
       output += d;

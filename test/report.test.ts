@@ -78,7 +78,7 @@ describe("output modes", () => {
     const lines = out.trim().split("\n");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("flaregate check ✓");
-    expect(lines[0]).toContain("infected 1/3 tests");
+    expect(lines[0]).toContain("infected 1/3 test files");
     expect(lines[0]).toContain("ran 3 skipped 1");
     expect(lines[0]).toContain("1.2s");
     expect(out).not.toContain("bun test v");

@@ -56,6 +56,12 @@ export interface FlaregateConfig {
    * repo's own vitest config, grouped by project).
    */
   testRunner: "auto" | "split" | "vitest";
+  /**
+   * `ship` runs Bun tests in random order (`bun test --randomize`, the seed shows on failure).
+   * Catches tests that pass alone and fail in the full suite. Off by default: it can fail a repo
+   * that has order-dependent tests today. Chunked runs shuffle within each chunk.
+   */
+  shuffle?: boolean;
   /** Wrangler configs (repo-relative). Unset: every tracked `wrangler.{jsonc,json,toml}`. */
   wranglerConfigs?: string[];
   /** Configs `ship` dry-runs. Unset: every Worker whose assets are built; `false`: none. */

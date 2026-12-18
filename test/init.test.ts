@@ -56,7 +56,9 @@ describe("init", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.scripts.check).toBe("my-own-check");
     expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
-    expect(pkg.scripts.flaregate).toBe("npx -y --package=github:kanchingyg/flaregate#main flaregate");
+    expect(pkg.scripts.flaregate).toBe(
+      "npx -y --package=github:kanchingyg/flaregate#main flaregate",
+    );
     expect(pkg.devDependencies?.flaregate).toBeUndefined();
     expect(pkg.scripts.build).toBe("b");
     expect(pkg.scripts["test:worker"]).toBe("vitest run .worker.");
@@ -188,7 +190,9 @@ describe("package manager detection", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     expect(pkg.devDependencies).toEqual({ x: "1" });
     expect(pkg.trustedDependencies).toBeUndefined();
-    expect(pkg.scripts.flaregate).toBe("npx -y --package=github:kanchingyg/flaregate#abc123 flaregate");
+    expect(pkg.scripts.flaregate).toBe(
+      "npx -y --package=github:kanchingyg/flaregate#abc123 flaregate",
+    );
     expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
     expect(pkg.scripts.lint).toBe("eslint .");
     const cmds = JSON.parse(
@@ -218,7 +222,9 @@ describe("package manager detection", () => {
     });
     runInit(root, { install: false, ref: "abc123" });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    expect(pkg.scripts.flaregate).toBe("npx -y --package=github:kanchingyg/flaregate#abc123 flaregate");
+    expect(pkg.scripts.flaregate).toBe(
+      "npx -y --package=github:kanchingyg/flaregate#abc123 flaregate",
+    );
     expect(pkg.scripts.check).toBe("bun run --silent flaregate -- check");
     expect(pkg.scripts.ship).toBe("bun run --silent flaregate -- ship");
     const cmds = JSON.parse(

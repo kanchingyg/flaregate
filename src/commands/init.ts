@@ -10,12 +10,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.ts";
-import {
-  buildPlan,
-  findWranglerConfigs,
-  findWranglerTemplates,
-  WRANGLER_NAMES,
-} from "../plan.ts";
+import { buildPlan, findWranglerConfigs, findWranglerTemplates, WRANGLER_NAMES } from "../plan.ts";
 import { parseJsonc } from "../util.ts";
 import {
   detectLinter,
@@ -303,7 +298,9 @@ export function runInit(root: string, opts: InitOpts): InitItem[] {
   if (!existsSync(pkgPath)) {
     const nested = findNestedPackageDirs(root);
     if (!nested.length)
-      throw new Error("flaregate init: no package.json in the repo root (and no nested Worker package found)");
+      throw new Error(
+        "flaregate init: no package.json in the repo root (and no nested Worker package found)",
+      );
     const name = root.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "app";
     writeFileSync(
       pkgPath,

@@ -164,6 +164,7 @@ export function bunTests(
   root: string,
   files: string[] | "all",
   allBunFiles: string[],
+  opts: { shuffle?: boolean } = {},
 ): Promise<StepResult> {
   // Never a bare `bun test`: it would also pick up the worker tests.
   // `ship` runs everything, so the list is chunked rather than passed as one huge command line.
@@ -171,7 +172,8 @@ export function bunTests(
   if (list.length === 0) return Promise.resolve(skipped("bun", "no bun tests"));
   // `bun test <path>` treats bare names as filters; force explicit relative paths.
   const args = list.map((f) => (f.startsWith("./") ? f : `./${f}`));
-  return runFiles("bun", "bun", ["test"], args, root, packageScriptEnv(root));
+  const base = opts.shuffle ? ["test", "--randomize"] : ["test"];
+  return runFiles("bun", "bun", base, args, root, packageScriptEnv(root));
 }
 
 export function workerTests(root: string, files: string[]): Promise<StepResult> {

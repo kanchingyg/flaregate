@@ -175,8 +175,7 @@ describe("repo scan", () => {
     const root = mkRepo({
       "package.json": "{}\n",
       "package-lock.json": "{}\n",
-      "src/q.ts":
-        "export const q = (db: D1Database, id: string) => db.prepare(`SELECT ${id}`);\n",
+      "src/q.ts": "export const q = (db: D1Database, id: string) => db.prepare(`SELECT ${id}`);\n",
     });
     const step = securityStep(root, DEFAULT_CONFIG);
     expect(step).toMatchObject({ ok: true, warn: true });

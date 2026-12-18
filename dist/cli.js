@@ -33,7 +33,13 @@ function run(name, cmd, args, opts) {
     let output = "";
     const child = spawn(cmd, args, {
       ...opts,
-      env: { ...process.env, FORCE_COLOR: "0", ...opts.env }
+      env: {
+        ...process.env,
+        FORCE_COLOR: "0",
+        NO_COLOR: "1",
+        WRANGLER_SEND_METRICS: process.env.WRANGLER_SEND_METRICS ?? "false",
+        ...opts.env
+      }
     });
     child.stdout?.on("data", (d) => {
       output += d;
@@ -1352,7 +1358,7 @@ function summaryLine(opts) {
   const label = opts.all ? "all" : plan.mode === "full" ? "full" : "infected";
   const ran = results.filter((r) => !r.skipped).length;
   const steps = results.map((r) => `${r.name} ${mark(r)}`).join(" ");
-  return `flaregate ${command} ${ok ? "✓" : "✗"} ${label} ${bun + worker}/${total} tests ` + `(bun ${bun} · worker ${worker}) · ${steps} · ran ${ran} skipped ${results.length - ran} · ` + `${fmtMs(ms)} · base ${plan.baseline.source} ${plan.baseline.sha.slice(0, 7)}`;
+  return `flaregate ${command} ${ok ? "✓" : "✗"} ${label} ${bun + worker}/${total} test files ` + `(bun ${bun} · worker ${worker}) · ${steps} · ran ${ran} skipped ${results.length - ran} · ` + `${fmtMs(ms)} · base ${plan.baseline.source} ${plan.baseline.sha.slice(0, 7)}`;
 }
 var jsonSteps = (results) => results.map((r) => ({
   name: r.name,
@@ -1525,12 +1531,13 @@ function typecheck(root, opts = {}) {
     return tscSolutionBuild(root);
   return tscProjects(root, shape.projects, opts);
 }
-function bunTests(root, files, allBunFiles) {
+function bunTests(root, files, allBunFiles, opts = {}) {
   const list = files === "all" ? allBunFiles : files;
   if (list.length === 0)
     return Promise.resolve(skipped("bun", "no bun tests"));
   const args = list.map((f) => f.startsWith("./") ? f : `./${f}`);
-  return runFiles("bun", "bun", ["test"], args, root, packageScriptEnv(root));
+  const base = opts.shuffle ? ["test", "--randomize"] : ["test"];
+  return runFiles("bun", "bun", base, args, root, packageScriptEnv(root));
 }
 function workerTests(root, files) {
   if (files.length === 0)
@@ -2609,7 +2616,10 @@ async function shipCommand(root, opts = {}) {
     plan.workspaces ? typecheckWorkspaces(root, plan.workspaces.affected, {
       includeRoot: plan.workspaces.includeRoot
     }) : typecheck(root),
-    ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, "all", plan.projects)] : [bunTests(root, "all", plan.allTests.bun), workerTests(root, plan.allTests.worker)],
+    ...plan.runner === "vitest" && !plan.projects ? [Promise.resolve(vitestListFailed())] : plan.projects ? [vitestProjects(root, "all", plan.projects)] : [
+      bunTests(root, "all", plan.allTests.bun, { shuffle: config.shuffle === true }),
+      workerTests(root, plan.allTests.worker)
+    ],
     wranglerDoctor(root),
     exportsShadow(root)
   ]);

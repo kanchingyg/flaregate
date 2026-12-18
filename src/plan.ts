@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { type FlaregateConfig, PLAN_PATH } from "./config.ts";
@@ -70,7 +71,7 @@ const WRANGLER_TEMPLATE_RE = /^wrangler\.(?:toml|jsonc?)\.(?:template|example|sa
 export function findWranglerConfigs(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, rel: string): void => {
-    let entries;
+    let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -91,7 +92,7 @@ export function findWranglerConfigs(root: string): string[] {
 export function findWranglerTemplates(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, rel: string): void => {
-    let entries;
+    let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -442,9 +443,7 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
     fullSweep.length > 0 || infected.size > config.fullSweepThreshold ? "full" : "infected";
   const chosen = mode === "full" ? new Set(allTestFiles) : infected;
   const lintable = (p: string): boolean => BIOME_EXT.test(p) && existsSync(join(root, p));
-  const lintFiles = sorted(
-    new Set([...affected, ...cone].filter(lintable)),
-  );
+  const lintFiles = sorted(new Set([...affected, ...cone].filter(lintable)));
 
   let tests: TestSplit = {
     bun: bunAll.filter((t) => chosen.has(t)),
@@ -477,8 +476,7 @@ export function buildPlan(opts: BuildPlanOpts): Plan {
       if (w) hit.add(w);
     }
     const includeRoot =
-      mode === "full" ||
-      [...affected].some((f) => !wsDirs.some((w) => f.startsWith(`${w}/`)));
+      mode === "full" || [...affected].some((f) => !wsDirs.some((w) => f.startsWith(`${w}/`)));
     workspaces = {
       all: wsDirs,
       affected: mode === "full" ? wsDirs : sorted(hit),
