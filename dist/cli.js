@@ -1296,9 +1296,11 @@ var NOISE = [
   /^\s*\[(?:vpw|mf|wrangler|miniflare):inf(?:o)?\]/i,
   /^\s*(?:Total Upload|Your Worker has access|--dry-run: exiting now)/i,
   /^\s*Binding\s{2,}Resource/,
-  /^\s*[a-z0-9_-]+\.test\.[a-z]+:\s*$/i
+  /^\s*(?:[\w@.-]+[\\/])*[\w@.-]+\.(?:test|spec)\.[a-z]+:\s*$/i
 ];
 var DIAGNOSTIC = /(?:[\w./\\@-]+\.[a-z]{1,5}[:(]\d+(?:[:,]\d+)?\)?)|\(fail\)|✗|×|\bFAIL\b|\berror\b|\bTS\d{4}\b|AssertionError|Expected|Received/i;
+var MAX_LINE = 300;
+var clip = (l) => l.length > MAX_LINE ? `${l.slice(0, MAX_LINE)}… (+${l.length - MAX_LINE} chars)` : l;
 function distill(raw, max = 40) {
   const counts = new Map;
   const order = [];
@@ -1318,8 +1320,9 @@ function distill(raw, max = 40) {
     return n > 1 ? `${l} (x${n})` : l;
   });
   const errors = collapsed.filter((l) => DIAGNOSTIC.test(l)).map((l) => l.trim());
-  const lines = collapsed.slice(0, max);
-  return { lines, errors, omitted: Math.max(0, collapsed.length - max) };
+  const diag = collapsed.filter((l) => DIAGNOSTIC.test(l));
+  const lines = (collapsed.length <= max ? collapsed : (diag.length ? diag : collapsed).slice(0, max)).map(clip);
+  return { lines, errors, omitted: Math.max(0, collapsed.length - lines.length) };
 }
 function formatFailures(results, mode) {
   const blocks = [];

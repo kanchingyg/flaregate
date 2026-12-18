@@ -50,6 +50,30 @@ const BUN_FAIL = [
   "Ran 2 tests across 1 files. [40.00ms]",
 ].join("\n");
 
+describe("distill under a long report", () => {
+  test("path-style bun file headers are noise and the failure survives the cap", () => {
+    const headers = Array.from({ length: 60 }, (_, i) => `tests/crm/file${i}.test.ts:`);
+    const raw = [
+      ...headers,
+      "(fail) page > lists nothing [4.44ms]",
+      `Received: "${"<div>".repeat(200)}"`,
+      "      at <anonymous> (/repo/tests/crm/cursor-solve.test.ts:315:18)",
+    ].join("\n");
+    const d = distill(raw);
+    expect(d.lines.some((l) => l.startsWith("(fail) page"))).toBe(true);
+    expect(d.lines.some((l) => l.includes("cursor-solve.test.ts:315:18"))).toBe(true);
+    expect(d.lines.some((l) => l.startsWith("tests/crm/file"))).toBe(false);
+    expect(d.lines.every((l) => l.length < 400)).toBe(true);
+  });
+
+  test("when many lines are diagnostics, the cap still applies", () => {
+    const raw = Array.from({ length: 80 }, (_, i) => `src/a.ts:${i + 1}:1 error TS2322`).join("\n");
+    const d = distill(raw, 10);
+    expect(d.lines).toHaveLength(10);
+    expect(d.omitted).toBe(70);
+  });
+});
+
 function capture(results: StepResult[], mode: OutputMode): { out: string; err: string } {
   let out = "";
   let err = "";
